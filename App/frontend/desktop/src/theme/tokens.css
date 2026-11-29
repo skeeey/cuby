@@ -60,6 +60,11 @@
   /* Font mono stack. */
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, "Cascadia Mono", Consolas, "Liberation Mono", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", monospace;
   --codex-toolbar-height: 46px;
+  /* Height of the native window chrome that overlays the page (the Windows
+     caption-button strip). The desktop shell publishes the live value at
+     runtime; 46px is only the fallback for the browser dev server and for the
+     first paint, so it must match fullWindowTitleBarOverlayHeight. */
+  --cuby-window-chrome-height: 46px;
   --codex-toolbar-button-size: 28px;
   /* Codex sidebar nav icon inset color token. */
   --codex-sidebar-nav-icon-inset: 20px;

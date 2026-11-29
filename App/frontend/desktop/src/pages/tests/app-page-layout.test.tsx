@@ -70,6 +70,10 @@ describe("AppPageView layout", () => {
     expect(appArea?.querySelector('[data-testid="app-content"]')).not.toBeNull();
     expect(appArea?.querySelector(`[aria-label="${zhCNMessages["app.page.reload"]}"]`)).not.toBeNull();
 
+    // The reload control carries the hook the Windows caption-button rule
+    // targets, so it cannot sit under the native close button.
+    expect(appArea?.querySelector(".cuby-app-page__reload")).not.toBeNull();
+
     // The docked panel is a sibling of the app area, so its close button can
     // never overlap the floating reload control.
     expect(appArea?.contains(panel!)).toBe(false);

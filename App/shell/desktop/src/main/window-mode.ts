@@ -89,6 +89,42 @@ export function resolveFullWindowButtonPosition(): { x: number; y: number } {
   };
 }
 
+/**
+ * Resolves how much vertical space the native window chrome covers inside the page.
+ *
+ * Windows paints the caption buttons into a transparent title-bar overlay that sits
+ * above the renderer, so the renderer must reserve that height. macOS has no overlay,
+ * but its traffic lights live inside the host's own top bar, which is designed to the
+ * same height, so an app page must clear the same strip. Fullscreen hides the chrome
+ * entirely and reports `0`. The renderer consumes the value through the
+ * `--cuby-window-chrome-height` custom property instead of duplicating `46px`.
+ *
+ * @param input Runtime window facts for the target window.
+ * @returns Chrome height in CSS pixels.
+ */
+export function resolveWindowChromeHeight(input: {
+  platform: NodeJS.Platform;
+  isFullScreen: boolean;
+  titleBarOverlayHeight?: number | null;
+}): number {
+  if (input.isFullScreen) {
+    return 0;
+  }
+
+  if (input.platform === "darwin") {
+    return fullWindowTitleBarOverlayHeight;
+  }
+
+  if (input.platform !== "win32") {
+    return 0;
+  }
+
+  const overlayHeight = input.titleBarOverlayHeight;
+  return typeof overlayHeight === "number" && Number.isFinite(overlayHeight) && overlayHeight > 0
+    ? overlayHeight
+    : fullWindowTitleBarOverlayHeight;
+}
+
 export function resolveFullWindowSize(workArea: FullWindowWorkAreaSize): { width: number; height: number } {
   return {
     width: resolveFullWindowDimension(fullWindowOptions.width, fullWindowOptions.minWidth, workArea.width),

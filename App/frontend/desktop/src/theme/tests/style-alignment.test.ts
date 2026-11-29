@@ -24,6 +24,9 @@ describe("prototype style alignment", () => {
     expect(tokenCss).toContain('"Apple Color Emoji"');
     expect(tokenCss).toContain('"Segoe UI Emoji"');
     expect(tokenCss).toContain("--codex-toolbar-height: 46px");
+    // The native chrome height is published by the desktop shell at runtime; the
+    // stylesheet fallback must stay in sync with fullWindowTitleBarOverlayHeight.
+    expect(tokenCss).toContain("--cuby-window-chrome-height: 46px");
     expect(tokenCss).toContain("--codex-sidebar-nav-icon-inset: 20px");
     expect(tokenCss).toContain("--codex-window-control-inset: 84px");
     expect(tokenCss).toContain("--codex-sidebar-hidden-topbar-padding: 124px");
@@ -324,20 +327,55 @@ describe("prototype style alignment", () => {
     expect(memorySummaryRule).toContain("-webkit-line-clamp: 2;");
   });
 
-  it("keeps the Windows memory refresh action below the native title-bar overlay", () => {
-    const windowsMemoryHeaderRule = globalCss.match(
-      /body\.cuby-platform-windows \.memory-panel__header\s*\{[^}]*\}/
+  it("keeps the memory refresh action below the native window chrome", () => {
+    const memoryHeaderRule = globalCss.match(
+      /body\.cuby-window-chrome \.memory-panel__header\s*\{[^}]*\}/
     )?.[0] ?? "";
 
-    expect(windowsMemoryHeaderRule).toContain("padding-top: var(--codex-toolbar-height);");
+    expect(memoryHeaderRule).toContain("padding-top: var(--cuby-window-chrome-height);");
   });
 
-  it("keeps the Windows memory drawer close action below the native title-bar overlay", () => {
-    const windowsMemoryDrawerRule = globalCss.match(
-      /body\.cuby-platform-windows \.memory-drawer\s*\{[^}]*\}/
+  it("keeps the memory drawer close action below the native window chrome", () => {
+    const memoryDrawerRule = globalCss.match(
+      /body\.cuby-window-chrome \.memory-drawer\s*\{[^}]*\}/
     )?.[0] ?? "";
 
-    expect(windowsMemoryDrawerRule).toContain("padding-top: var(--codex-toolbar-height);");
+    expect(memoryDrawerRule).toContain("padding-top: var(--cuby-window-chrome-height);");
+  });
+
+  it("keeps the app page and its chat panel clear of the native window chrome", () => {
+    // Gated on the shell-published capability class rather than on the platform,
+    // so the Windows caption buttons and the macOS traffic lights share one rule.
+    const appPageRule = globalCss.match(
+      /body\.cuby-window-chrome \.cuby-app-page__main\s*\{[^}]*\}/
+    )?.[0] ?? "";
+    const appPageReloadRule = globalCss.match(
+      /body\.cuby-window-chrome \.cuby-app-page__reload\s*\{[^}]*\}/
+    )?.[0] ?? "";
+    const appChatPanelRule = globalCss.match(
+      /body\.cuby-window-chrome \.cuby-app-chat-panel\s*\{[^}]*\}/
+    )?.[0] ?? "";
+
+    // The height comes from the shell-published variable, never a hardcoded 46px.
+    expect(appPageRule).toContain("padding-top: var(--cuby-window-chrome-height);");
+    expect(appChatPanelRule).toContain("padding-top: var(--cuby-window-chrome-height);");
+    expect(appPageReloadRule).toContain("top: calc(var(--cuby-window-chrome-height) + 12px);");
+  });
+
+  it("derives every native-chrome offset from the shell-published height", () => {
+    const chromeAwareRules = globalCss.match(
+      /body\.(?:cuby-window-chrome|cuby-platform-windows)[^{]*\{[^}]*\}/g
+    ) ?? [];
+
+    expect(chromeAwareRules.length).toBeGreaterThan(0);
+    for (const rule of chromeAwareRules) {
+      if (!/(padding-top|top):/.test(rule)) {
+        continue;
+      }
+      // Content that is pushed off the caption buttons must read the height the
+      // shell publishes, not the generic toolbar metric that happens to be 46px.
+      expect(rule).toContain("var(--cuby-window-chrome-height)");
+    }
   });
 
   it("keeps memory drawer IDs selectable inside the window drag area", () => {

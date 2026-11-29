@@ -15,7 +15,8 @@ import {
   petWindowOptions,
   resolvePetWindowBounds,
   resolvePetWindowDragAnchor,
-  resolveRendererUrl
+  resolveRendererUrl,
+  resolveWindowChromeHeight
 } from "../src/main/window-mode.js";
 
 const mainSourcePath = fileURLToPath(new URL("../src/main/main.ts", import.meta.url));
@@ -49,8 +50,43 @@ describe("desktop pet window mode", () => {
     expect(source).toContain("...resolveFullWindowChromeOptions(process.platform)");
   });
 
-  it("clamps the full desktop window size to the primary display work area", () => {
-    expect(resolveFullWindowSize({ width: 1512, height: 945 })).toEqual({ width: 1200, height: 780 });
+  it("reports the live chrome height instead of a duplicated 46px constant", () => {
+    // The renderer reserves exactly what Electron says the overlay covers.
+    expect(
+      resolveWindowChromeHeight({ platform: "win32", isFullScreen: false, titleBarOverlayHeight: 46 })
+    ).toBe(46);
+    expect(
+      resolveWindowChromeHeight({ platform: "win32", isFullScreen: false, titleBarOverlayHeight: 52 })
+    ).toBe(52);
+    // No overlay reported (older Electron, or a frameless window) falls back to the option.
+    expect(
+      resolveWindowChromeHeight({ platform: "win32", isFullScreen: false, titleBarOverlayHeight: null })
+    ).toBe(46);
+    expect(resolveWindowChromeHeight({ platform: "win32", isFullScreen: false })).toBe(46);
+    // macOS has no overlay, but its traffic lights live inside the host's top bar,
+    // so an app page still has to clear the same strip.
+    expect(
+      resolveWindowChromeHeight({ platform: "darwin", isFullScreen: false, titleBarOverlayHeight: null })
+    ).toBe(46);
+    // Fullscreen hides the chrome on both platforms.
+    expect(
+      resolveWindowChromeHeight({ platform: "win32", isFullScreen: true, titleBarOverlayHeight: 46 })
+    ).toBe(0);
+    expect(
+      resolveWindowChromeHeight({ platform: "darwin", isFullScreen: true, titleBarOverlayHeight: null })
+    ).toBe(0);
+    expect(resolveWindowChromeHeight({ platform: "linux", isFullScreen: false })).toBe(0);
+
+    const source = readFileSync(mainSourcePath, "utf8");
+    // The renderer-facing height is read back from the very options the window
+    // is created with, not from a second literal.
+    expect(source).toContain('"titleBarOverlay" in chromeOptions ? chromeOptions.titleBarOverlay.height : null');
+    expect(source).toContain("windowChromeHeight: hasNativeTitleBar");
+    // Frameless auxiliary windows (pet, permission panels) report no chrome.
+    expect(source).toContain("const hasNativeTitleBar = mainWindow === targetWindow;");
+  });
+
+  it("clamps the full desktop window size to the primary display work area", () => {    expect(resolveFullWindowSize({ width: 1512, height: 945 })).toEqual({ width: 1200, height: 780 });
     expect(resolveFullWindowSize({ width: 1366, height: 728 })).toEqual({ width: 1200, height: 664 });
     expect(resolveFullWindowSize({ width: 1024, height: 700 })).toEqual({ width: 980, height: 640 });
   });
@@ -359,7 +395,9 @@ describe("desktop pet window mode", () => {
     expect(source).toContain('targetMainWindow.on("resize", () => updateFullWindowButtonPosition(targetMainWindow));');
     expect(source).toContain("attachMainWindowFullScreenSync(targetMainWindow);");
     expect(source).toContain('ipcMain.handle("memmy:get-main-window-fullscreen"');
-    expect(source).toContain('targetWindow.webContents.send("memmy:main-window-fullscreen-changed"');
+    expect(source).toContain('targetWindow.webContents.send(');
+    expect(source).toContain('"memmy:main-window-fullscreen-changed"');
+    expect(source).toContain("resolveMainWindowChromeState(targetWindow)");
     expect(source).toContain('mainWindow.on("close", handleMainWindowClose);');
     expect(source).toContain('on("minimize", handleMainWindowMinimize)');
     expect(source).toContain('webContents.send("memmy:main-window-action-requested"');

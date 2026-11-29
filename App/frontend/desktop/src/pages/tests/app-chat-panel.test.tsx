@@ -106,6 +106,29 @@ describe("AppChatPanel", () => {
     expect(onAppMessage).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the close action in the header targeted by the Windows caption-button rule", async () => {
+    await act(async () => {
+      root.render(
+        <AppProviders>
+          <AppChatPanel
+            open
+            appName="Demo"
+            chatId="chat-1"
+            onClose={vi.fn()}
+            onEnsureChat={async () => "chat-1"}
+            onAppMessage={vi.fn()}
+          />
+        </AppProviders>
+      );
+    });
+
+    const header = container.querySelector(".cuby-app-chat-panel__header");
+    expect(header).not.toBeNull();
+    // Only the close button lives in the header; the Windows rule pads the
+    // panel so this row starts below the native caption buttons.
+    expect(header?.querySelectorAll("button")).toHaveLength(1);
+  });
+
   it("labels app-originated messages with the app id", () => {
     expect(panelMessageMeta({ role: "user", appId: "demo", appControlled: true }))
       .toBe("user · demo");

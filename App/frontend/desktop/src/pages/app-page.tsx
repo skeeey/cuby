@@ -38,7 +38,7 @@ export function AppPageView(props: AppPageViewProps) {
   return (
     <div className="cuby-app-page flex h-full min-h-0 w-full">
       <div className="cuby-app-page__main relative min-h-0 min-w-0 flex-1">
-        <div className="absolute right-3 top-3 z-10 flex items-center gap-1">
+        <div className="cuby-app-page__reload absolute right-3 top-3 z-10 flex items-center gap-1">
           <button
             type="button"
             aria-label={t("app.page.reload")}

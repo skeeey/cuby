@@ -134,7 +134,7 @@ export function AppChatPanel(props: AppChatPanelProps) {
       className="cuby-app-chat-panel flex h-full w-full min-w-0 flex-col bg-background-paper"
       aria-label={`${props.appName} ${t("app.chat.panelTitle")}`}
     >
-      <header className="flex items-center gap-2 border-b border-border-stone px-3 py-2">
+      <header className="cuby-app-chat-panel__header flex items-center gap-2 border-b border-border-stone px-3 py-2">
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-text-ink">
           {props.appName} · {t("app.chat.panelTitle")}
         </span>

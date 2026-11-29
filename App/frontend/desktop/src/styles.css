@@ -1530,7 +1530,7 @@ body:has(.memory-drawer) .window-drag-region {
 
 /* Keep the home toolbar below Windows native controls; fullscreen has no overlay. */
 body.cuby-platform-windows:not(.cuby-window-fullscreen) .app-frame-main--windows-titlebar-safe {
-  --app-frame-topbar-offset: var(--codex-toolbar-height);
+  --app-frame-topbar-offset: var(--cuby-window-chrome-height);
 }
 
 .app-frame-main--windows-titlebar-safe .app-frame-content-topbar {
@@ -3377,6 +3377,24 @@ body.cuby-platform-windows:not(.cuby-window-fullscreen) .app-frame-main--windows
   border-radius: 999px;
 }
 
+/* App pages paint their own full-page UI right up to the window edge, while the
+   host keeps the top strip of the window for itself: the Windows caption buttons,
+   the macOS traffic lights, and the drag region. `body.cuby-window-chrome` is
+   seeded from the platform before first paint and refined by the height the shell
+   reports (cleared in fullscreen and for frameless windows), so one rule covers
+   both platforms. */
+body.cuby-window-chrome .cuby-app-page__main {
+  padding-top: var(--cuby-window-chrome-height);
+}
+
+body.cuby-window-chrome .cuby-app-page__reload {
+  top: calc(var(--cuby-window-chrome-height) + 12px);
+}
+
+body.cuby-window-chrome .cuby-app-chat-panel {
+  padding-top: var(--cuby-window-chrome-height);
+}
+
 .agent-message-content__pre {
   margin: 0;
   padding: 8px 12px;
@@ -3862,8 +3880,8 @@ code {
   margin-bottom: 20px;
 }
 
-body.cuby-platform-windows .memory-panel__header {
-  padding-top: var(--codex-toolbar-height);
+body.cuby-window-chrome .memory-panel__header {
+  padding-top: var(--cuby-window-chrome-height);
 }
 
 .memory-panel__header--single-line {
@@ -5046,8 +5064,8 @@ body.cuby-platform-windows .memory-panel__header {
   -webkit-app-region: no-drag;
 }
 
-body.cuby-platform-windows .memory-drawer {
-  padding-top: var(--codex-toolbar-height);
+body.cuby-window-chrome .memory-drawer {
+  padding-top: var(--cuby-window-chrome-height);
 }
 
 .memory-drawer,
@@ -6981,8 +6999,8 @@ input[type="checkbox"].check-sky:checked::after {
   pointer-events: none;
 }
 
-body.cuby-platform-windows:not(.cuby-window-fullscreen) .cuby-notification-stack {
-  top: calc(var(--codex-toolbar-height) * 2);
+body.cuby-window-chrome .cuby-notification-stack {
+  top: calc(var(--cuby-window-chrome-height) + var(--codex-toolbar-height));
 }
 
 .cuby-notification {

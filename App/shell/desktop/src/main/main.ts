@@ -40,6 +40,7 @@ import {
   resolvePetWindowBounds,
   resolvePetWindowDragAnchor,
   resolveRendererUrl as resolveDesktopRendererUrl,
+  resolveWindowChromeHeight,
   type DesktopWindowMode,
   type RendererRouteTarget,
   type PetWindowLayout,
@@ -1037,10 +1038,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle("memmy:get-main-window-fullscreen", (event) => {
     const targetWindow = BrowserWindow.fromWebContents(event.sender);
     if (!targetWindow || targetWindow.isDestroyed()) {
-      return { isFullScreen: false };
+      return { isFullScreen: false, windowChromeHeight: 0 };
     }
 
-    return { isFullScreen: isWindowFullScreenLike(targetWindow) };
+    return resolveMainWindowChromeState(targetWindow);
   });
 
   ipcMain.on("memmy:move-pet-window", handleMovePetWindow);
@@ -4501,6 +4502,38 @@ function forceLightWindowChrome(): void {
 }
 
 /**
+ * Reads the live window chrome state the renderer needs for title-bar layout.
+ *
+ * The overlay height is read back from the same chrome options the window was
+ * created with, so changing the title bar never leaves the renderer behind.
+ *
+ * @param targetWindow The window to describe.
+ * @returns Fullscreen flag plus the height the native chrome covers.
+ */
+function resolveMainWindowChromeState(targetWindow: BrowserWindow): {
+  isFullScreen: boolean;
+  windowChromeHeight: number;
+} {
+  const isFullScreen = isWindowFullScreenLike(targetWindow);
+  const chromeOptions = resolveFullWindowChromeOptions(process.platform);
+  // Only the main shell window uses the native title bar; the pet window and the
+  // permission panels are frameless and have no chrome to reserve.
+  const hasNativeTitleBar = mainWindow === targetWindow;
+
+  return {
+    isFullScreen,
+    windowChromeHeight: hasNativeTitleBar
+      ? resolveWindowChromeHeight({
+          platform: process.platform,
+          isFullScreen,
+          titleBarOverlayHeight:
+            "titleBarOverlay" in chromeOptions ? chromeOptions.titleBarOverlay.height : null
+        })
+      : 0
+  };
+}
+
+/**
  * Broadcasts the main window's fullscreen state to the renderer, driving the sidebar tool buttons'
  * edge-aligned layout.
  *
@@ -4512,9 +4545,10 @@ function syncMainWindowFullScreenState(targetWindow: BrowserWindow): void {
     return;
   }
 
-  targetWindow.webContents.send("memmy:main-window-fullscreen-changed", {
-    isFullScreen: isWindowFullScreenLike(targetWindow)
-  });
+  targetWindow.webContents.send(
+    "memmy:main-window-fullscreen-changed",
+    resolveMainWindowChromeState(targetWindow)
+  );
 }
 
 /**

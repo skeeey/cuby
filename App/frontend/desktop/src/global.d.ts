@@ -68,8 +68,10 @@ declare global {
       onMainWindowActionRequest(
         callback: (request: { id: string; action: "close" | "minimize" }) => void
       ): () => void;
-      getMainWindowFullScreen(): Promise<{ isFullScreen: boolean }>;
-      onMainWindowFullScreenChanged(callback: (state: { isFullScreen: boolean }) => void): () => void;
+      getMainWindowFullScreen(): Promise<{ isFullScreen: boolean; windowChromeHeight?: number }>;
+      onMainWindowFullScreenChanged(
+        callback: (state: { isFullScreen: boolean; windowChromeHeight?: number }) => void
+      ): () => void;
       completeMainWindowAction(response: { id: string; resolution: "close" | "hide" | "minimize" | "pet" | "quit" }): Promise<void>;
       movePetWindow(pointer: { clientX: number; clientY: number }): void;
       startPetWindowDrag(pointer: { clientX: number; clientY: number }): void;
