@@ -2,6 +2,8 @@
 import type {
   AgentSourceView,
   AppBootstrapResponse,
+  AppHostSummary,
+  AppIdentityPayload,
   AppSettingsDto,
   OnboardingStateDto,
   PrivacySettingsDto,
@@ -18,9 +20,10 @@ import type { IntegrationsClient } from "../api/integrations-client.js";
 import type { IntegrationConnection } from "../integrations/connection-state.js";
 import type { IntegrationMeta } from "../integrations/integration-meta.js";
 import type { LegalDocumentKind } from "../legal/legal-content.js";
-import type { AgentGoalControlAction, ChatModelPreset, MemmyAgentRunStatusSnapshot, MemmyAgentSessionSnapshot, MemmyAgentSessionSummary, MemmyAgentSidebarState, MemmyAgentWebuiThread, MemmyAgentWsEvent, WebuiSessionTarget } from "../api/memmy-agent-client.js";
+import type { AgentGoalControlAction, ChatModelPreset, MemmyAgentClient, MemmyAgentRunStatusSnapshot, MemmyAgentSessionSnapshot, MemmyAgentSessionSummary, MemmyAgentSidebarState, MemmyAgentWebSocketConnection, MemmyAgentWebuiThread, MemmyAgentWsEvent, WebuiSessionTarget } from "../api/memmy-agent-client.js";
 import type { PendingAttachment } from "./agent-composer-state.js";
 import { nextNavigationRequestId, type MemoryReferencePage } from "./navigation-requests.js";
+import type { AppPageTarget, AppsAction } from "./apps-slice.js";
 import type {
   AgentAction,
   AgentChatMediaAttachment,
@@ -80,12 +83,17 @@ export function createAgentOperationError(input: {
 /** Type definition for app action. */
 export type AppAction =
   | ToolsAction
+  | AppsAction
   | AgentAction
   | { type: "startup/loading" }
   | { type: "startup/error"; message: string }
   | { type: "bootstrap/loaded"; bootstrap: AppBootstrapResponse; initialPath: AppRoutePath }
   | { type: "events/statusChanged"; status: EventConnectionStatus }
   | { type: "navigation/changed"; path: AppRoutePath }
+  | { type: "navigation/appPageOpened"; target: AppPageTarget }
+  | { type: "navigation/appPageFailed"; appId: string; target?: WebuiSessionTarget; chatId?: string; openPanel?: boolean; error: string }
+  | { type: "navigation/appPageCleared" }
+  | { type: "navigation/appPagePanelConsumed" }
   | { type: "navigation/openMemoryReference"; id: string; fallbackPage: MemoryReferencePage; requestId: number }
   | { type: "navigation/openToolSkill"; skillId: string | null; requestId: number }
   | { type: "navigation/requestHandled"; requestId: number }
@@ -147,6 +155,41 @@ export const appActions = {
   /** Handles navigate. */
   navigate(path: AppRoutePath): AppAction {
     return { type: "navigation/changed", path };
+  },
+
+  loadAppsStarted(): AppAction {
+    return { type: "apps/loadStarted" };
+  },
+
+  loadAppsSucceeded(items: AppHostSummary[]): AppAction {
+    return { type: "apps/loadSucceeded", items };
+  },
+
+  loadAppsFailed(error: string): AppAction {
+    return { type: "apps/loadFailed", error };
+  },
+
+  openAppPage(target: AppPageTarget): AppAction {
+    return { type: "navigation/appPageOpened", target };
+  },
+
+  openAppPageFailed(input: { appId: string; target?: WebuiSessionTarget; chatId?: string; openPanel?: boolean; error: string }): AppAction {
+    return {
+      type: "navigation/appPageFailed",
+      appId: input.appId,
+      ...(input.target ? { target: input.target } : {}),
+      ...(input.chatId ? { chatId: input.chatId } : {}),
+      ...(input.openPanel ? { openPanel: true } : {}),
+      error: input.error
+    };
+  },
+
+  clearAppPage(): AppAction {
+    return { type: "navigation/appPageCleared" };
+  },
+
+  consumeAppPageOpenPanel(): AppAction {
+    return { type: "navigation/appPagePanelConsumed" };
   },
 
   /** Navigates to the memory page and asks it to open a referenced memory. */
@@ -445,7 +488,7 @@ export const agentActions = {
     return { type: "agent/transientSendFailed", chatId };
   },
 
-  userMessageQueued(input: { chatId: string; content: string; media?: AgentChatMediaAttachment[]; focus?: boolean; deliveryUncertain?: boolean; target?: WebuiSessionTarget; clientRequestId?: string }): AppAction {
+  userMessageQueued(input: { chatId: string; content: string; media?: AgentChatMediaAttachment[]; focus?: boolean; deliveryUncertain?: boolean; target?: WebuiSessionTarget; clientRequestId?: string; appId?: string; appControlled?: boolean }): AppAction {
     return { type: "agent/userMessageQueued", ...input };
   },
 
@@ -681,3 +724,68 @@ function mapChannelStatus(status: string): string | null {
 function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+export const appsActions = {
+  /**
+   * The identity the agent should judge app visibility by.
+   *
+   * Derived from the account slice rather than from the backend directly: the
+   * slice is already the renderer's single copy of the session, and every login,
+   * logout, and organization switch funnels through `accountUpdated`.
+   */
+  identityForAccount(account: {
+    userId: string | null;
+    username: string | null;
+    organizationName: string | null;
+  }): AppIdentityPayload {
+    return {
+      signedIn: account.userId != null || account.username != null,
+      username: account.username,
+      organizationName: account.organizationName
+    };
+  },
+
+  async loadApps(
+    client: Pick<MemmyAgentClient, "listApps">,
+    dispatch: (action: AppAction) => void,
+    identity?: AppIdentityPayload
+  ): Promise<void> {
+    dispatch(appActions.loadAppsStarted());
+    try {
+      const items = await client.listApps(identity);
+      dispatch(appActions.loadAppsSucceeded(items));
+    } catch (error) {
+      dispatch(appActions.loadAppsFailed(toErrorMessage(error)));
+    }
+  },
+
+  async openApp(
+    connection: Pick<MemmyAgentWebSocketConnection, "openApp">,
+    dispatch: (action: AppAction) => void,
+    input: { appId: string; chatId?: string; target?: WebuiSessionTarget; openPanel?: boolean }
+  ): Promise<AppPageTarget | null> {
+    try {
+      const result = await connection.openApp(input);
+      const target: AppPageTarget = {
+        appId: input.appId,
+        bridgeChatId: result.bridge_chat_id,
+        origin: input.chatId ? "chat" : "entry",
+        ...(input.chatId ? { chatId: input.chatId } : {}),
+        ...(input.target ? { target: input.target } : {}),
+        ...(input.openPanel ? { openPanel: true } : {}),
+        view: result.view
+      };
+      dispatch(appActions.openAppPage(target));
+      return target;
+    } catch (error) {
+      dispatch(appActions.openAppPageFailed({
+        appId: input.appId,
+        ...(input.target ? { target: input.target } : {}),
+        ...(input.chatId ? { chatId: input.chatId } : {}),
+        ...(input.openPanel ? { openPanel: true } : {}),
+        error: toErrorMessage(error)
+      }));
+      return null;
+    }
+  }
+};

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { safeAttachmentName } from "./attachment-name.js";
 import { BaseChannel } from "./base.js";
 import { OutboundMessage } from "../../core/runtime-messages/index.js";
 import { getMediaDir } from "../../config/paths.js";
@@ -222,9 +223,14 @@ export class FeishuChannel extends BaseChannel {
   override get supportsStreaming(): boolean {
     return Boolean(this.config.streaming);
   }
+  /**
+   * Reduces a peer-supplied filename to one safe path segment.
+   *
+   * Unicode names are kept: Feishu users send `报表.png` often enough that
+   * collapsing it to `__.png` loses the only thing the name was carrying.
+   */
   static safeMediaFilename(filename: string | null | undefined, fallback: string): string {
-    const base = path.basename(filename || fallback).replace(/[^\w.-]/g, "_");
-    return base || fallback;
+    return safeAttachmentName(filename, fallback, { unicode: true });
   }
   static registerOptionalEvent(builder: any, methodName: string, handler: any): any {
     return typeof builder?.[methodName] === "function" ? builder[methodName](handler) : builder;

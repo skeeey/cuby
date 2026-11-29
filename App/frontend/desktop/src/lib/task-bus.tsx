@@ -21,6 +21,11 @@ export interface Task {
   goalId?: string;
   dismissed?: boolean;
   readAt?: number;
+  /** 完整模式侧栏已归档的会话，桌宠任务列表不再展示。 */
+  archived?: boolean;
+  /** 会话所属的 app；桌宠点开这类任务时直接进 app 页，而不是通用对话。 */
+  appId?: string;
+  appName?: string;
 }
 
 export interface TaskBusSnapshot {
@@ -56,6 +61,12 @@ export interface TaskBusAgentTaskStatus {
   isRunning: boolean;
 }
 
+export interface TaskBusAppIdentity {
+  sessionIds: string[];
+  appId: string | null;
+  appName?: string | null;
+}
+
 export interface SyncAgentTaskStatusesInput {
   tasks: TaskBusAgentTaskStatus[];
   now?: number;
@@ -79,6 +90,8 @@ export interface TaskBusValue {
   dismissTask: (taskId: string) => void;
   markTaskRead: (taskId: string) => void;
   removeTasksBySessionIds: (sessionIds: string[]) => void;
+  setTasksArchived: (sessionIds: string[], archived: boolean) => void;
+  setTasksAppIdentities: (entries: TaskBusAppIdentity[]) => void;
   syncAgentConversation: (input: SyncAgentConversationInput) => void;
   syncAgentTaskStatuses: (input: SyncAgentTaskStatusesInput) => void;
 }
@@ -241,6 +254,90 @@ export function removeTasksBySessionIdsInSnapshot(snapshot: TaskBusSnapshot, ses
     focusedTaskId: removedFocusedTask ? null : snapshot.focusedTaskId,
     pendingNewSession: removedFocusedTask ? false : snapshot.pendingNewSession
   };
+}
+
+/**
+ * Mirrors the full-mode sidebar archive flag onto matching tasks, so archived sessions leave the pet task list.
+ */
+export function setTasksArchivedInSnapshot(snapshot: TaskBusSnapshot, sessionIds: string[], archived: boolean): TaskBusSnapshot {
+  const targetSessionIds = expandSessionIds(sessionIds);
+  if (targetSessionIds.size === 0) {
+    return snapshot;
+  }
+
+  let changed = false;
+  const tasks = snapshot.tasks.map((task) => {
+    if (!targetSessionIds.has(task.sessionId) || (task.archived === true) === archived) {
+      return task;
+    }
+
+    changed = true;
+    if (archived) {
+      return { ...task, archived: true };
+    }
+
+    const nextTask: Task = { ...task };
+    delete nextTask.archived;
+    return nextTask;
+  });
+
+  if (!changed) {
+    return snapshot;
+  }
+
+  const focusedTask = tasks.find((task) => task.id === snapshot.focusedTaskId) ?? null;
+  const focusedTaskArchived = focusedTask?.archived === true;
+  return {
+    ...snapshot,
+    tasks,
+    focusedTaskId: focusedTaskArchived ? null : snapshot.focusedTaskId,
+    pendingNewSession: focusedTaskArchived ? false : snapshot.pendingNewSession
+  };
+}
+
+/**
+ * Mirrors the app that owns each chat onto matching tasks, so the pet can open
+ * an app-origin conversation straight into its app instead of the generic chat.
+ */
+export function setTasksAppIdentitiesInSnapshot(snapshot: TaskBusSnapshot, entries: TaskBusAppIdentity[]): TaskBusSnapshot {
+  if (entries.length === 0) {
+    return snapshot;
+  }
+
+  const identityBySessionId = new Map<string, { appId?: string; appName?: string }>();
+  for (const entry of entries) {
+    const identity = {
+      ...(entry.appId ? { appId: entry.appId } : {}),
+      ...(entry.appName ? { appName: entry.appName } : {})
+    };
+    for (const sessionId of expandSessionIds(entry.sessionIds)) {
+      identityBySessionId.set(sessionId, identity);
+    }
+  }
+
+  let changed = false;
+  const tasks = snapshot.tasks.map((task) => {
+    const identity = identityBySessionId.get(task.sessionId);
+    if (!identity || (task.appId === identity.appId && task.appName === identity.appName)) {
+      return task;
+    }
+
+    changed = true;
+    const nextTask: Task = { ...task };
+    if (identity.appId) {
+      nextTask.appId = identity.appId;
+    } else {
+      delete nextTask.appId;
+    }
+    if (identity.appName) {
+      nextTask.appName = identity.appName;
+    } else {
+      delete nextTask.appName;
+    }
+    return nextTask;
+  });
+
+  return changed ? { ...snapshot, tasks } : snapshot;
 }
 
 export function syncAgentConversationToSnapshot(snapshot: TaskBusSnapshot, input: SyncAgentConversationInput): TaskBusSnapshot {
@@ -463,6 +560,14 @@ export function TaskBusProvider({ children }: PropsWithChildren) {
     setSnapshot((current) => removeTasksBySessionIdsInSnapshot(current, sessionIds));
   }, []);
 
+  const setTasksArchived = useCallback<TaskBusValue["setTasksArchived"]>((sessionIds, archived) => {
+    setSnapshot((current) => setTasksArchivedInSnapshot(current, sessionIds, archived));
+  }, []);
+
+  const setTasksAppIdentities = useCallback<TaskBusValue["setTasksAppIdentities"]>((entries) => {
+    setSnapshot((current) => setTasksAppIdentitiesInSnapshot(current, entries));
+  }, []);
+
   const syncAgentConversation = useCallback<TaskBusValue["syncAgentConversation"]>((input) => {
     setSnapshot((current) => syncAgentConversationToSnapshot(current, input));
   }, []);
@@ -508,6 +613,8 @@ export function TaskBusProvider({ children }: PropsWithChildren) {
       dismissTask,
       markTaskRead,
       removeTasksBySessionIds,
+      setTasksArchived,
+      setTasksAppIdentities,
       syncAgentConversation,
       syncAgentTaskStatuses
     }),
@@ -525,6 +632,8 @@ export function TaskBusProvider({ children }: PropsWithChildren) {
       markTaskRead,
       removeTasksBySessionIds,
       runningTasks,
+      setTasksArchived,
+      setTasksAppIdentities,
       snapshot.focusedTaskId,
       snapshot.pendingNewSession,
       snapshot.tasks,

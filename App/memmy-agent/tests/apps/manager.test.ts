@@ -198,7 +198,7 @@ describe("AppManager", () => {
     expect(closes[0]).toHaveBeenCalledTimes(1);
   });
 
-  it("marks a session app failed and unregisters its tools after a startup failure", async () => {
+  it("keeps a session app ready and its tools after one session's startup failure", async () => {
     let fail = false;
     const connect = vi.fn(async (name: string) => {
       if (fail) throw new Error("boom");
@@ -218,8 +218,14 @@ describe("AppManager", () => {
     expect(manager.getStatus("stateful")?.toolNames).toContain("mcp_stateful_hello");
     fail = true;
     await manager.ensureSessionTools({ sessionKey: "s", workspace: "/b" });
-    expect(manager.getStatus("stateful")?.state).toBe("failed");
-    expect(unregister).toHaveBeenCalledWith("mcp_stateful_hello");
+    expect(manager.getStatus("stateful")?.state).toBe("ready");
+    expect(manager.getStatus("stateful")?.toolNames).toContain("mcp_stateful_hello");
+    expect(unregister).not.toHaveBeenCalled();
+
+    fail = false;
+    await manager.ensureSessionTools({ sessionKey: "other", workspace: "/c" });
+    expect(connect).toHaveBeenCalledTimes(3);
+    expect(manager.getStatus("stateful")?.state).toBe("ready");
   });
 
   it("rejects view results for unknown apps and invalid view ids", async () => {
@@ -253,5 +259,278 @@ describe("AppManager", () => {
     mkdirSync(path.join(data, "demo", "views", viewId), { recursive: true });
     writeFileSync(path.join(data, "demo", "views", viewId, "result.json"), JSON.stringify({ content: [] }));
     await expect(manager.readViewResult("demo", viewId)).resolves.toEqual({ content: [] });
+  });
+
+  it("summarizes app UI metadata without exposing server config", async () => {
+    const manager = new AppManager({
+      entries: [entry("demo", {
+        name: "Demo",
+        description: "Demo app",
+        chat: { intro: "Ask me anything about demo.", starters: ["Summarize", "Find gaps"] },
+        ui: {
+          resources: [{ uri: "ui://demo/home", entry: "ui/index.html" }],
+          defaultResourceUri: "ui://demo/home",
+          prefersBorder: false,
+        },
+        capabilities: { appToolCalls: ["hello"], appMessages: "allow", openLinks: true, workspace: "none" },
+        entryPoints: [{ surface: "home", title: "Open Demo" }],
+      })],
+      roots: { bundled: null, user: "/tmp/user", data: mkdtempSync(path.join(tmpdir(), "cuby-data-")), dev: [] },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect: vi.fn(async (name: string) => ({
+        name, session: { callTool: vi.fn() }, tools: [], resources: [], prompts: [], close: vi.fn()
+      })),
+    });
+    await manager.initialize();
+
+    const [summary] = manager.summaries();
+    expect(summary).toMatchObject({
+      id: "demo",
+      name: "Demo",
+      description: "Demo app",
+      chat: { intro: "Ask me anything about demo.", starters: ["Summarize", "Find gaps"] },
+      state: "ready",
+      hasUi: true,
+      ui: { defaultResourceUri: "ui://demo/home", prefersBorder: false },
+      capabilities: { openLinks: true, appMessages: "allow" },
+      entryPoints: [{ surface: "home", title: "Open Demo" }],
+    });
+    expect(JSON.stringify(summary)).not.toContain("server.mjs");
+    expect(JSON.stringify(summary)).not.toContain("command");
+  });
+
+  it("marks no-UI apps with hasUi false", async () => {
+    const manager = new AppManager({
+      entries: [entry("plain")],
+      roots: { bundled: null, user: "/tmp/user", data: mkdtempSync(path.join(tmpdir(), "cuby-data-")), dev: [] },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect: vi.fn(async (name: string) => ({
+        name, session: { callTool: vi.fn() }, tools: [], resources: [], prompts: [], close: vi.fn()
+      })),
+    });
+    await manager.initialize();
+    expect(manager.summaries()[0]).toMatchObject({ id: "plain", hasUi: false });
+  });
+
+  it("opens the home entry point tool and returns an app view", async () => {
+    const manager = new AppManager({
+      entries: [entry("demo", {
+        ui: { resources: [{ uri: "ui://demo/home", entry: "ui/index.html" }], defaultResourceUri: "ui://demo/home" },
+        capabilities: { appToolCalls: ["hello"], appMessages: "allow", workspace: "none" },
+        entryPoints: [{ surface: "home", title: "Demo", action: { kind: "tool", tool: "hello", arguments: { name: "Cuby" } } }],
+      })],
+      roots: { bundled: null, user: "/tmp/user", data: mkdtempSync(path.join(tmpdir(), "cuby-data-")), dev: [] },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect: vi.fn(async (name: string) => ({
+        name,
+        session: { callTool: vi.fn(async () => ({ content: [{ type: "text", text: "Hello, Cuby" }] })) },
+        tools: [{ name: "hello", description: "Say hello", inputSchema: { type: "object" }, _meta: { ui: { resourceUri: "ui://demo/home" } } }],
+        resources: [], prompts: [], close: vi.fn(),
+      })),
+    });
+    await manager.initialize();
+
+    const view = await manager.openEntryPoint("demo", { sessionKey: "websocket:app-1", workspace: null });
+    expect(view.appId).toBe("demo");
+    expect(view.resourceUri).toBe("ui://demo/home");
+    expect(view.toolName).toBe("hello");
+    expect(view.capabilities?.appMessages).toBe("allow");
+    expect(view.initialResult.content[0]).toMatchObject({ type: "text", text: "Hello, Cuby" });
+  });
+
+  it("falls back to defaultResourceUri when the app has no entry point", async () => {
+    const manager = new AppManager({
+      entries: [entry("demo", {
+        ui: { resources: [{ uri: "ui://demo/home", entry: "ui/index.html" }], defaultResourceUri: "ui://demo/home" },
+      })],
+      roots: { bundled: null, user: "/tmp/user", data: mkdtempSync(path.join(tmpdir(), "cuby-data-")), dev: [] },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect: vi.fn(async (name: string) => ({
+        name, session: { callTool: vi.fn() }, tools: [], resources: [], prompts: [], close: vi.fn()
+      })),
+    });
+    await manager.initialize();
+
+    const view = await manager.openEntryPoint("demo", { sessionKey: "websocket:app-1" });
+    expect(view.resourceUri).toBe("ui://demo/home");
+    expect(view.toolName).toBe("app_home");
+    expect(view.initialResult.content).toEqual([]);
+  });
+
+  it("fails with a readable error when the app has no UI", async () => {
+    const manager = new AppManager({
+      entries: [entry("plain")],
+      roots: { bundled: null, user: "/tmp/user", data: mkdtempSync(path.join(tmpdir(), "cuby-data-")), dev: [] },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect: vi.fn(async (name: string) => ({
+        name, session: { callTool: vi.fn() }, tools: [], resources: [], prompts: [], close: vi.fn()
+      })),
+    });
+    await manager.initialize();
+    await expect(manager.openEntryPoint("plain", { sessionKey: "websocket:app-1" }))
+      .rejects.toThrow("has no ui");
+  });
+
+  it("fails when the entry tool returns an error", async () => {
+    const manager = new AppManager({
+      entries: [entry("demo", {
+        ui: { resources: [{ uri: "ui://demo/home", entry: "ui/index.html" }], defaultResourceUri: "ui://demo/home" },
+        entryPoints: [{ surface: "home", title: "Demo", action: { kind: "tool", tool: "hello", arguments: {} } }],
+      })],
+      roots: { bundled: null, user: "/tmp/user", data: mkdtempSync(path.join(tmpdir(), "cuby-data-")), dev: [] },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect: vi.fn(async (name: string) => ({
+        name,
+        session: { callTool: vi.fn(async () => ({ isError: true, content: [] })) },
+        tools: [{ name: "hello", inputSchema: { type: "object" }, _meta: { ui: { resourceUri: "ui://demo/home" } } }],
+        resources: [], prompts: [], close: vi.fn(),
+      })),
+    });
+    await manager.initialize();
+    await expect(manager.openEntryPoint("demo", { sessionKey: "websocket:app-1" }))
+      .rejects.toThrow("entry tool failed");
+  });
+
+  it("fails when the entry tool is not declared", async () => {
+    const manager = new AppManager({
+      entries: [entry("demo", {
+        ui: { resources: [{ uri: "ui://demo/home", entry: "ui/index.html" }], defaultResourceUri: "ui://demo/home" },
+        entryPoints: [{ surface: "home", title: "Demo", action: { kind: "tool", tool: "missing", arguments: {} } }],
+      })],
+      roots: { bundled: null, user: "/tmp/user", data: mkdtempSync(path.join(tmpdir(), "cuby-data-")), dev: [] },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect: vi.fn(async (name: string) => ({
+        name,
+        session: { callTool: vi.fn() },
+        tools: [{ name: "hello", inputSchema: { type: "object" } }],
+        resources: [], prompts: [], close: vi.fn(),
+      })),
+    });
+    await manager.initialize();
+    await expect(manager.openEntryPoint("demo", { sessionKey: "websocket:app-1" }))
+      .rejects.toThrow("entry tool not found");
+  });
+
+  it("retries a failed global app", async () => {
+    let attempts = 0;
+    const connect = vi.fn(async (name: string) => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("boom");
+      return { name, session: { callTool: vi.fn() }, tools: [], resources: [], prompts: [], close: vi.fn() };
+    });
+    const manager = new AppManager({
+      entries: [entry("demo")],
+      roots: { bundled: null, user: "/tmp/user", data: mkdtempSync(path.join(tmpdir(), "cuby-data-")), dev: [] },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect,
+    });
+    await manager.initialize();
+    expect(manager.getStatus("demo")?.state).toBe("failed");
+    await manager.retryApp("demo");
+    expect(manager.getStatus("demo")?.state).toBe("ready");
+  });
+
+  it("hides an organization-scoped app from another organization", async () => {
+    const connect = vi.fn(async (name: string) => ({
+      name, session: { callTool: vi.fn() }, tools: [{ name: "hello", inputSchema: { type: "object" } }],
+      resources: [], prompts: [], close: vi.fn()
+    }));
+    const manager = new AppManager({
+      entries: [
+        entry("dev-app"),
+        { ...entry("finance", { access: { organizations: ["yeebo"] } }), source: "bundled" },
+      ],
+      roots: { bundled: null, user: "/tmp/user", data: mkdtempSync(path.join(tmpdir(), "cuby-data-")), dev: [] },
+      identity: { signedIn: true, username: "ann", organizationName: "acme" },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect,
+    });
+    await manager.initialize();
+    expect(manager.summaries().map((app) => app.id)).toEqual(["dev-app"]);
+    expect(connect).toHaveBeenCalledTimes(1);
+    await expect(manager.openEntryPoint("finance", {}))
+      .rejects.toThrow("not available for the signed-in account");
+  });
+
+  it("re-evaluates visibility when the organization changes", async () => {
+    const connect = vi.fn(async (name: string) => ({
+      name, session: { callTool: vi.fn() }, tools: [{ name: "hello", inputSchema: { type: "object" } }],
+      resources: [], prompts: [], close: vi.fn()
+    }));
+    const unregister = vi.fn();
+    const manager = new AppManager({
+      entries: [{ ...entry("finance", { access: { organizations: ["yeebo"] } }), source: "bundled" }],
+      roots: { bundled: null, user: "/tmp/user", data: mkdtempSync(path.join(tmpdir(), "cuby-data-")), dev: [] },
+      identity: { signedIn: true, username: "ann", organizationName: "acme" },
+      registerTool: vi.fn(),
+      unregisterTool: unregister,
+      connect,
+    });
+    await manager.initialize();
+    expect(manager.summaries()).toEqual([]);
+    expect(connect).not.toHaveBeenCalled();
+
+    await manager.applyIdentity({ signedIn: true, username: "ann", organizationName: "yeebo" });
+    expect(manager.summaries().map((app) => app.id)).toEqual(["finance"]);
+    expect(connect).toHaveBeenCalledTimes(1);
+
+    await manager.applyIdentity({ signedIn: true, username: "ann", organizationName: "acme" });
+    expect(manager.summaries()).toEqual([]);
+    expect(unregister).toHaveBeenCalledWith("mcp_finance_hello");
+  });
+
+  it("keeps organization-scoped app data under a per-organization directory", async () => {
+    const data = mkdtempSync(path.join(tmpdir(), "cuby-data-"));
+    const seenArgs: string[] = [];
+    const connect = vi.fn(async (name: string, cfg: any) => {
+      seenArgs.push(cfg.args[1]);
+      return { name, session: { callTool: vi.fn() }, tools: [], resources: [], prompts: [], close: vi.fn() };
+    });
+    const manager = new AppManager({
+      entries: [{
+        ...entry("finance", {
+          access: { organizations: ["yeebo"] },
+          server: { scope: "global", transport: "stdio", command: "node", args: ["--data", "${APP_DATA}"] },
+        }),
+        source: "bundled",
+      }],
+      roots: { bundled: null, user: "/tmp/user", data, dev: [] },
+      identity: { signedIn: true, username: "ann", organizationName: "Yeebo" },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect,
+    });
+    await manager.initialize();
+    expect(seenArgs).toEqual([path.join(data, "yeebo", "finance")]);
+  });
+
+  it("does not read a view persisted under another organization", async () => {
+    const data = mkdtempSync(path.join(tmpdir(), "cuby-data-"));
+    const viewId = "11111111-1111-4111-8111-111111111111";
+    const viewDir = path.join(data, "acme", "finance", "views", viewId);
+    mkdirSync(viewDir, { recursive: true });
+    writeFileSync(path.join(viewDir, "result.json"), JSON.stringify({ content: ["acme"] }));
+    const connect = vi.fn(async (name: string) => ({
+      name, session: { callTool: vi.fn() }, tools: [], resources: [], prompts: [], close: vi.fn()
+    }));
+    const manager = new AppManager({
+      entries: [{ ...entry("finance", { access: { organizations: ["yeebo"] } }), source: "bundled" }],
+      roots: { bundled: null, user: "/tmp/user", data, dev: [] },
+      identity: { signedIn: true, username: "ann", organizationName: "yeebo" },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect,
+    });
+    await manager.initialize();
+    await expect(manager.readViewResult("finance", viewId)).resolves.toBeNull();
   });
 });

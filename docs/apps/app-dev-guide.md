@@ -8,38 +8,81 @@ sandboxed iframe.
 This guide covers the v1 host contract and the workflow for building, running,
 and packaging an app. The full design is in
 `docs/superpowers/specs/2026-11-21-cuby-app-packages-design.md`; the working
-reference is `apps/fixture`.
+reference is `apps/example-notes`, and `apps/fixture` is the minimal test double
+the host's tests run.
 
 > **v1 scope:** build-time/bundled and `CUBY_DEV_APPS` apps only. Runtime
 > installation, signatures, a full UI kit, skills/entry points, and OS-level
 > server sandboxing are not part of v1.
 
+## Apps in this repository
+
+Two app packages ship in the repo, and they have different jobs:
+
+| Directory | Job |
+|---|---|
+| `apps/example-notes` | Complete, dependency-free walkthrough of the contract. Copy it to start a new app. |
+| `apps/fixture` | Minimal test double for the host's automated tests. Do not copy it. |
+
+[`apps/example-notes`](../../apps/example-notes/README.md) is one readable
+package that shows the whole contract:
+
+- `app.json` with a home entry point, UI resource, tool allowlist, chat copy, and
+  build selection;
+- a hand-written stdio MCP server (`server.mjs`) with `list_notes` /
+  `add_note` / `delete_note` and no npm dependencies;
+- a single-file full-page UI that reads host theme tokens, calls tools through
+  the bridge, and uses `ui/open-chat` to open the host AI panel;
+- a README that explains how to run it, how each file works, and how to
+  configure/build it.
+
+`apps/fixture` exists for conformance checks, not as a starting point: it is the
+app the host tests start (`App/memmy-agent/tests/apps/fixture-app.test.ts` and
+`app-host.test.ts`). It deliberately covers what the notes example does not —
+`scope: "session"`, two `ui.resources` entries, a `hello` / `echo` tool pair, and
+a server built on `@modelcontextprotocol/sdk`. Keep it minimal and keep its ids
+(`fixture`, `mcp_fixture_hello`, `ui://fixture/hello`) stable; a new capability
+belongs in `example-notes`.
+
+Both run from source in dev mode:
+
+```sh
+CUBY_DEV_APPS="$PWD/apps/example-notes" npm run dev:desktop
+CUBY_DEV_APPS="$PWD/apps/fixture" npm run dev:desktop
+```
+
 ## Quickstart
 
-Start from the fixture:
+Start from the notes example:
 
 ```sh
-cp -R apps/fixture apps/my-app
+cp -R apps/example-notes apps/my-app
 ```
 
-1. Edit `apps/my-app/app.json`: change `id` to `my-app`, `name`, and the UI
-   resource URI (for example `ui://my-app/hello`).
-2. Edit `apps/my-app/server.mjs`: rename the tool if you like and keep the
+1. Edit `apps/my-app/app.json`: change `id` to `my-app`, `name`, the UI resource
+   URI (for example `ui://my-app/home`), the `entryPoints` and `chat` copy, and
+   the `capabilities.appToolCalls` list.
+2. Edit `apps/my-app/server.mjs`: rename the tools if you like and keep every
    `_meta.ui.resourceUri` in sync with `ui.resources[]`.
-3. Edit `apps/my-app/ui/index.html`: render the `ui/notifications/tool-result`
-   payload.
-4. Run Cuby in dev mode with the app source root:
+3. Edit `apps/my-app/ui/index.html`: render your own data and point the controls
+   at your tools.
+4. Delete `apps/my-app/README.md` (it documents the example) and drop it from
+   `build.include`.
+5. Run Cuby in dev mode with the app source root:
 
 ```sh
-CUBY_DEV_APPS=apps/my-app npm run dev:desktop
+CUBY_DEV_APPS="$PWD/apps/my-app" npm run dev:desktop
 ```
 
-5. In a chat, ask the model to call `mcp_my_app_hello` with
-   `{"name":"Cuby"}`. The Cuby-framed app view should appear and stay visible
-   after the activity cluster collapses.
+6. In a chat, ask the model to call `mcp_my_app_list_notes`. The Cuby-framed app
+   view should appear and stay visible after the activity cluster collapses.
 
 `CUBY_DEV_APPS` accepts a comma-separated list of app directories. Dev entries
 override bundled/user apps with the same `id`; this is the fastest edit loop.
+Paths are resolved from the agent process's working directory (normally
+`App/shell/desktop` when launched with `npm run dev:desktop`), so pass absolute
+paths; the examples use `$PWD/apps/...` from the repository root. A bare
+relative path such as `apps/my-app` will not be found.
 
 ## How it works
 
@@ -117,7 +160,7 @@ The directory name must match `app.json.id`; the build rejects a mismatch.
     "csp": {}
   },
   "capabilities": {
-    "appToolCalls": ["echo"],
+    "appToolCalls": ["hello"],
     "appMessages": "allow",
     "workspace": "none"
   }
@@ -133,7 +176,9 @@ The directory name must match `app.json.id`; the build rejects a mismatch.
 | `name` | yes | human-readable name |
 | `version` | yes | semver of the app package |
 | `description` | no | short description |
+| `chat` | no | copy for the app chat panel's empty state: `intro` (≤ 200 chars) and `starters` (1–4 items, ≤ 80 chars each). People only — see "App chat copy" below. |
 | `engines.cuby` | yes | semver range; unsatisfied apps are disabled with an error |
+| `access.organizations` | no | who may see the app: omitted or `["*"]` = any signed-in user; names = only those organizations. See "Visibility by organization" below. |
 | `server.scope` | no | `"global"` (default) or `"session"` (one process per chat) |
 | `server.transport` | yes | `"stdio"` in v1 (`"streamableHttp"` is reserved) |
 | `server.command` | yes | string or `{ "<platform>-<arch>": "..." }` |
@@ -146,6 +191,7 @@ The directory name must match `app.json.id`; the build rejects a mismatch.
 | `ui.displayModes` | no | `inline` / `fullscreen` / `pip`; v1 negotiates inline/fullscreen |
 | `ui.prefersBorder` | no | request host border/background; default `true` |
 | `ui.csp` | no | `connectDomains`, `resourceDomains`, `frameDomains`, `baseUriDomains` |
+| `entryPoints[]` | no | declared entries; v1 uses the first `surface: "home"` entry (tool + static arguments) for the sidebar. Without one, the sidebar opens `ui.defaultResourceUri`. |
 | `capabilities.appToolCalls` | yes | app reverse-call allowlist; `[]` disables reverse calls |
 | `capabilities.appMessages` | yes | `false` / `"ask"` / `"allow"`; v1 treats `"ask"` as denied |
 | `capabilities.downloads` | no | allow `ui/download-file` |
@@ -156,6 +202,35 @@ The directory name must match `app.json.id`; the build rejects a mismatch.
 | `build` | no | `ui.command` / `ui.output` and `include` / `exclude` |
 | `licenses` | no | third-party notices; used by future packaging |
 | `integrity` | no | hash algorithm; build writes `registry.json` hashes |
+
+### Visibility by organization
+
+```json
+"access": { "organizations": ["*"] }        // default: every signed-in user
+"access": { "organizations": ["yeebo"] }    // only members of yeebo
+"access": { "organizations": [] }           // nobody; same as disabling
+```
+
+- Matching is by organization **name**, trimmed and case-folded. The instance's
+  numeric organization id changes per deployment, so it cannot be written into a
+  manifest that ships everywhere. Renaming an organization hides the app until
+  the manifest is updated.
+- `"*"` must be listed alone; mixing it with names is a manifest error.
+- An unauthenticated caller sees only `"*"` apps. The failure mode is always
+  "hidden".
+- The host enforces this in three places, not in the sidebar alone: a hidden app
+  is **not started**, its tools are **not registered** with the model, and
+  `apps/open`, tool calls, and bridge calls are **refused**. Filtering only the
+  sidebar would leave a running server and callable tools behind.
+- `source: "dev"` apps bypass the check so a local checkout runs without signing in.
+- Organization-scoped apps keep their data apart:
+  `${APP_DATA}` becomes `<app-data>/<organization>/<app-id>`, so one
+  organization never reads another's files. Wildcard apps keep `<app-data>/<app-id>`:
+  they are the same app for everyone, and splitting their data would make notes
+  look deleted after an account switch.
+- Switching accounts or organizations stops every app and restarts the visible
+  set; an app server keeps the `APP_DATA` it was started with, so it cannot be
+  reused across identities.
 
 ### Placeholders
 
@@ -271,6 +346,26 @@ The host also sends `ui/notifications/host-context-changed` when theme,
 display mode, or size changes. The app can send
 `ui/notifications/size-changed` and `ui/notifications/request-teardown`.
 
+`hostCapabilities` lists only what this view can actually use: `openLinks` and
+`downloadFile` appear when the host wired those handlers, `chatPanel` only for
+full-page apps that declared `appMessages: "allow"`, and `serverTools` /
+`serverResources` are always present. Treat a missing key as "not available"
+and degrade instead of calling it.
+
+### Results produced outside the frame
+
+The `tool-input` / `tool-result` pair is not a one-shot handshake. When the app is
+open as a full page with its Cuby chat panel open, a tool call the agent makes in
+that chat is delivered to the mounted view the same way: `tool-input` with the
+arguments, then `tool-result` with the call result. The chat records that call as
+a trace line instead of a card, because the page is already showing the data.
+
+So a `tool-result` the app did not request means "your state changed". Apply it
+if it carries your data; otherwise re-read your own state (for example call your
+own list tool). Apps that ignore the extra result keep working — they just do not
+reflect agent edits until the next reload. Routing stops when the panel closes,
+so results from any other conversation still arrive as cards.
+
 ### Host methods
 
 | Method | Behavior |
@@ -279,10 +374,74 @@ display mode, or size changes. The app can send
 | `tools/call` | forwarded to this app's MCP server; restricted to `appToolCalls` |
 | `resources/read` | forwarded to this app's MCP server |
 | `ui/message` | enters the chat when `appMessages: "allow"`; rate limited (10/min/view) |
+| `ui/open-chat` | Cuby extension, full-page apps only: opens the host AI chat panel when `appMessages: "allow"`; an optional `message` is sent as an app message and an optional `context` object is attached to it (see "Telling the agent what is on screen"). Omit `message` when the control only opens the panel — with one, the host sends it on the user's behalf and it appears as their own turn. Check `hostCapabilities.chatPanel` first. The app does not receive the assistant reply. |
 | `ui/open-link` | requires `capabilities.openLinks`; asks for confirmation |
 | `ui/download-file` | requires `capabilities.downloads`; native save dialog |
 | `ui/request-display-mode` | `inline` / `fullscreen` |
-| `ui/update-model-context` | accepted and acknowledged; not stored in v1 |
+| `ui/update-model-context` | stores the app's view snapshot and sends it with the next panel message (≤ 2 KB, JSON only) |
+
+### Telling the agent what is on screen
+
+Every message the panel sends carries `{ appId, name, viewId }` and, when the app
+reported one, a `view` snapshot. That snapshot is what makes "rename this one"
+work: without it the model only has the transcript and has to guess which note
+the user meant.
+
+Two ways to supply it:
+
+- `ui/update-model-context` with a JSON object — kept until the next panel
+  message, then dropped. Call it when the selection, filter, or open record
+  changes. Both `{ context: {...} }` and a bare object are accepted.
+- `ui/open-chat { message, context }` — attaches a snapshot to that one request
+  without changing what later messages report.
+
+Constraints: JSON only (functions, `undefined` and cycles are stripped by a round
+trip), at most 2 KB serialized. Past that the host compacts the snapshot instead
+of dropping it — long lists keep their first few entries and long strings are
+clipped, with keys preserved, and the model is told the snapshot was shortened.
+Either way, send ids and labels, not the whole record set.
+
+Keep `message` and `context` separate. `message` is the sentence the user would
+have typed, so it should carry intent only ("suggest a short title for this
+list"), never a copy of the data — the same list is already in `context`, and a
+copy inside the message goes stale the moment the list changes.
+
+The host turns it into one extra line in the model's per-turn context, beside the
+existing "active app" line. It is scoped to that turn and is not replayed into
+later ones, so send it again when the user moves around.
+
+### App chat copy
+
+A panel with no history shows one sentence and, optionally, a few starters. Both
+come from the manifest:
+
+```json
+{
+  "chat": {
+    "intro": "A tiny notes app. Ask Cuby to jot something down, tidy the list, or summarize it.",
+    "starters": [
+      "Create a note for my today's meeting",
+      "Summarize these notes",
+      "Find duplicate notes"
+    ]
+  }
+}
+```
+
+- `intro` is the empty state. Without it the panel falls back to `description`,
+  then to the host's generic line.
+- `starters` render as rows under it. Clicking one **fills the composer** and
+  focuses it; the user still presses send. Starters are templates — people often
+  tweak a word before sending — and keeping the send theirs means the transcript
+  never contains a sentence they did not write.
+- No translation is applied: write the copy in the language your UI uses.
+
+These strings are for people. They are not injected into the model's context —
+the agent learns about an app through its tools, its view snapshot, and (for
+MCP-native description) the server's `initialize` instructions. That last path is
+not wired yet: the host discards the `initialize` result today, so the model still
+only sees tool names and descriptions. Manifest text reaching the prompt would be
+a second door into the agent that bypasses tools.
 
 ### Host context
 
@@ -291,6 +450,17 @@ tokens), `displayMode`, `availableDisplayModes`, `containerDimensions`,
 `locale`, `timeZone`, `platform: "desktop"`, `deviceCapabilities`, and
 `safeAreaInsets`. Apply `styles.variables` to your document root; do not hardcode
 Cuby colors.
+
+`safeAreaInsets` is **reserved and always reports `0` on every edge** in v1. The
+host reserves the top strip of the window for itself — the Windows caption
+buttons, the macOS traffic lights, and the drag region — and starts the app frame
+below it, so no part of your frame is covered and there is nothing for you to
+avoid. Do not add title-bar padding of your own.
+
+`containerDimensions` describes the frame the app actually gets, not the window:
+it shrinks when the host docks the AI chat panel beside the app, and it is
+re-published through `host-context-changed` when that frame is resized. Lay out
+against it instead of assuming the full window.
 
 ### CSP and network
 
@@ -314,7 +484,9 @@ height with `ui/notifications/size-changed`; the host applies it to the iframe.
 `containerDimensions` is `{ width, maxHeight }` in pixels. Inline it is the fixed
 chat budget, `800 × 640`. In fullscreen it is the frame's measured width and the
 height left below it in the window, and the host sends `host-context-changed`
-again when the window is resized.
+again when the window is resized. A full-page app page reports `{ width, height }`
+instead — the page frame's own measured box, which already excludes the title-bar
+strip and the docked chat panel.
 
 ### Large results
 
@@ -325,8 +497,10 @@ mounts, the host calls `view/result` to restore the full payload before sending
 
 ## Development and testing
 
+Iterate on the app you copied:
+
 ```sh
-CUBY_DEV_APPS=apps/fixture npm run dev:desktop
+CUBY_DEV_APPS="$PWD/apps/my-app" npm run dev:desktop
 ```
 
 Manual checklist for a new app:
@@ -345,7 +519,8 @@ Useful commands:
 ```sh
 npm run apps:list
 npm run apps:build
-npm run test:apps
+npm run test:apps            # manifest validation + staging
+npm --prefix App/memmy-agent test -- tests/apps   # host-side app tests, runs apps/fixture
 ```
 
 ## Build selection and staging
@@ -353,14 +528,14 @@ npm run test:apps
 Select apps in `cuby.apps.json`:
 
 ```json
-{ "schemaVersion": 1, "apps": ["fixture"] }
+{ "schemaVersion": 1, "apps": ["example-notes"] }
 ```
 
 Or select on the command line / environment:
 
 ```sh
-CUBY_APPS=fixture npm run apps:build
-node scripts/apps/build-apps.mjs --apps fixture --out dist/apps
+CUBY_APPS=example-notes npm run apps:build
+node scripts/apps/build-apps.mjs --apps example-notes --out dist/apps
 npm run apps:list
 ```
 
@@ -404,6 +579,8 @@ The build:
 | `app 宿主不可用` / App host unavailable | the chat has no live WebSocket connection or the agent does not expose `app_bridge` |
 | Blank iframe | `resources/read` returns `text/html;profile=mcp-app`; `ui/initialize` handshake; CSP blocks a network request |
 | `ui/message` rejected | `appMessages` is not `"allow"`, empty content, or the 10/min limit was hit |
+| `chat panel is not allowed` | the app called `ui/open-chat` / `ui/message` in a page without `capabilities.appMessages: "allow"` |
+| `chat panel is unavailable` | the view was not rendered as a full page; only `layout: "page"` gets the panel, and inline views must use `ui/message`'s normal chat path |
 | `ui/open-link` / download rejected | declare `capabilities.openLinks` / `capabilities.downloads` |
 | Oversized result not visible | check `${APP_DATA}/views/<viewId>/result.json`; the host restores it via `view/result` |
 | Session state split across chats | use `scope: "session"`; do not share state in a `global` server |
@@ -423,11 +600,85 @@ panel; a visible status surface is planned with entry points.
 - The UI should use `styles.variables` and host context rather than Cuby private
   CSS or React internals.
 
+## App pages and AI chat
+
+An app with `ui.resources` appears in the desktop's left sidebar. Clicking it
+runs the first `surface: "home"` entry point (or opens `ui.defaultResourceUri`)
+and renders the app as a **standalone full page**. The host positions the app
+frame, including the strip the platform's window chrome occupies, so an app can
+paint edge to edge without colliding with native controls. This path does not
+start a model turn, does not create a visible chat, and does not write a chat
+transcript. The page uses a hidden bridge chat internally for
+`tools/call` / `resources/read`; the app does not see that chat.
+
+```json
+"entryPoints": [
+  {
+    "surface": "home",
+    "title": "My App",
+    "action": { "kind": "tool", "tool": "list_notes", "arguments": {} }
+  }
+]
+```
+
+`ui/open-chat` is a Cuby host extension for the page's "AI chat" affordance.
+When the app declares `capabilities.appMessages: "allow"`, the app can call
+`ui/open-chat` (optionally with `{ message }`) to open the host's chat panel.
+`ui/message` in a full-page app also opens the panel and sends the message.
+
+The panel itself is host UI, not app UI: the app cannot style it, size it, or
+read from it. It docks to the right of the app frame, so `containerDimensions`
+narrows while it is open. It is user-resizable between 260 and 900 CSS pixels
+(default 420) and remembers that width across restarts. None of this reaches into
+the app's own document.
+
+Availability is not universal, so probe rather than assume:
+
+- **Full-page apps only.** A UI rendered inline in a chat has no panel, and
+  `hostCapabilities.chatPanel` is absent there.
+- **`appMessages: "allow"` is also required.** `ui/initialize` advertises
+  `chatPanel` only when the app can actually use it; otherwise a probe would
+  report a capability that throws on use.
+
+Calling `ui/open-chat` (or `ui/message` in a page) without those conditions fails
+with `chat panel is not allowed` (missing `appMessages: "allow"`) or
+`chat panel is unavailable` (no panel in this layout).
+
+The panel conversation is a normal chat with app provenance:
+
+- The host creates a visible chat only when the panel opens; app messages are
+  marked with provenance and rate limited. The app does not receive the
+  assistant's reply, and v1 has no `chat/send` or `chat/subscribe` API.
+- That chat appears in the sidebar's recent list, labelled with the app's name
+  and an app badge, and it survives leaving the app page. Clicking the row opens
+  the chat like any other task. The row's "Open in app" action returns to the app
+  page with the same chat restored in the panel, history included, so a
+  conversation that started in the app can be resumed there later. If the app
+  page fails to open, the action can be retried without losing the chat.
+
+The host also remembers, per app, the last chat that app page actually talked
+in, so reopening the app from the sidebar resumes that conversation instead of
+starting an empty one. Opening the page from a chat card is a borrowed view and
+does not move that pointer until someone sends a message there.
+
+While that panel is open, the conversation owns the page. A tool result produced
+in it updates the mounted app instead of adding a card to the transcript — the
+mechanism is in "Results produced outside the frame" above. Closing the panel
+returns results to the card path. Design rationale and the remaining gaps are in
+`docs/superpowers/specs/2026-11-29-cuby-app-chat-binding-design.md`.
+
 ## Not in v1
 
 - Runtime installation, signing, and updates
 - OS-level sandboxing of app servers
-- Skills, home/settings entry points, and a shared UI kit
+- Settings entry points, app skills, and a shared UI kit
+
+  `skills[]` is in the manifest schema but is a **silent no-op** in v1: the host's
+  skill loader only scans the workspace and builtin roots, so a `SKILL.md` shipped
+  inside an app package is never discovered. The field is kept for compatibility,
+  not as a working feature — an app teaches the agent how to use it through its
+  tool descriptions and (once wired) `initialize` instructions.
+- An app-driven chat API (`chat/send` / `chat/subscribe`)
 - Manifest `dev` overrides (use `CUBY_DEV_APPS`)
 - A visible app-status panel
 - Python/Node runtime bundling inside app packages
@@ -437,6 +688,7 @@ panel; a visible status surface is planned with entry points.
 ## Reference
 
 - Full design: `docs/superpowers/specs/2026-11-21-cuby-app-packages-design.md`
-- Working app: `apps/fixture`
+- Runnable code: `apps/example-notes` (walkthrough) and `apps/fixture` (test
+  fixture used by `App/memmy-agent/tests/apps/`)
 - Build script: `scripts/apps/build-apps.mjs`
 - MCP Apps spec: `2026-01-26` (SEP-1865)

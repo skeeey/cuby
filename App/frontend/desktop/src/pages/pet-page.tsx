@@ -222,6 +222,15 @@ export function decidePetSessionId(input: { pendingNewSession: boolean; focusedT
   return undefined;
 }
 
+/**
+ * Compares session ids ignoring the `websocket:` prefix, which the pet and the
+ * full-mode task list do not always agree on.
+ */
+export function isSamePetSession(a: string, b: string): boolean {
+  const stripPrefix = (value: string) => (value.startsWith("websocket:") ? value.slice("websocket:".length) : value);
+  return stripPrefix(a) === stripPrefix(b);
+}
+
 /** Handles resolve focused task route chat id. */
 function resolveFocusedTaskRouteChatId(task: Task | null): string | undefined {
   if (!task) {
@@ -235,17 +244,44 @@ function resolveFocusedTaskRouteChatId(task: Task | null): string | undefined {
   return undefined;
 }
 
-/** Handles resolve pet main route session id. */
-export function resolvePetMainRouteSessionId(input: { explicitSessionId?: string | null; pendingNewSession: boolean; focusedTask: Task | null; lastFinishedTask: Task | null; rememberedSessionId?: string | null; now?: number }): string | undefined {
-  if (input.explicitSessionId) {
-    return input.explicitSessionId;
+/** Skips session ids the full mode can no longer show, such as archived chats. */
+export type PetSessionOpenable = (sessionId: string) => boolean;
+
+/**
+ * Resolves which conversation the full mode should resume.
+ *
+ * `isSessionOpenable` lets callers drop candidates the sidebar already hides
+ * (archived chats), so returning to full mode never reopens a chat the user put
+ * away. A missing candidate simply falls through to the next one.
+ */
+export function resolvePetMainRouteSessionId(input: {
+  explicitSessionId?: string | null;
+  pendingNewSession: boolean;
+  focusedTask: Task | null;
+  lastFinishedTask: Task | null;
+  rememberedSessionId?: string | null;
+  now?: number;
+  isSessionOpenable?: PetSessionOpenable;
+}): string | undefined {
+  const openable = (sessionId: string | null | undefined): string | undefined => {
+    if (!sessionId) {
+      return undefined;
+    }
+
+    return input.isSessionOpenable && !input.isSessionOpenable(sessionId) ? undefined : sessionId;
+  };
+
+  const explicitSessionId = openable(input.explicitSessionId);
+  if (explicitSessionId) {
+    return explicitSessionId;
   }
 
-  if (input.rememberedSessionId) {
-    return input.rememberedSessionId;
+  const rememberedSessionId = openable(input.rememberedSessionId);
+  if (rememberedSessionId) {
+    return rememberedSessionId;
   }
 
-  const focusedSessionId = resolveFocusedTaskRouteChatId(input.focusedTask);
+  const focusedSessionId = openable(resolveFocusedTaskRouteChatId(input.focusedTask));
   if (focusedSessionId) {
     return focusedSessionId;
   }
@@ -254,7 +290,7 @@ export function resolvePetMainRouteSessionId(input: { explicitSessionId?: string
     return undefined;
   }
 
-  return input.lastFinishedTask?.sessionId;
+  return openable(input.lastFinishedTask?.sessionId);
 }
 
 /** Handles resolve pet full route. */
@@ -318,7 +354,8 @@ export function resolvePetMainRouteTarget(input: { route?: AppRoutePath; explici
 
 /** Handles select mini task list items. */
 export function selectMiniTaskListItems(tasks: Task[]): MiniTaskListItem[] {
-  const sessionItems = groupMiniTaskListSessions(tasks);
+  // 已归档的会话在完整模式里不可见，桌宠列表与角标也不能再算上它们。
+  const sessionItems = groupMiniTaskListSessions(tasks.filter((task) => task.archived !== true));
   const activityDesc = (a: MiniTaskListItem, b: MiniTaskListItem) => b.activityAt - a.activityAt;
   const running = sessionItems
     .filter((item) => item.status === "processing" || item.status === "answering")
@@ -1273,9 +1310,38 @@ export function PetPageView({ bus, mainRoute = "/main", onNavigate, onPetWindowC
     return callback;
   }, []);
 
+  // Archived chats are hidden from full mode, so the pet must not resume them.
+  // Unknown ids stay usable: a chat just created may not be in the task list yet.
+  const isSessionOpenable = useCallback<PetSessionOpenable>(
+    (sessionId) => !tasks.some((task) => isSamePetSession(task.sessionId, sessionId) && task.archived === true),
+    [tasks]
+  );
+
   const resolveMainRouteSessionId = useCallback(
-    () => mainRoute === "/main" ? resolvePetMainRouteSessionId({ explicitSessionId, pendingNewSession, focusedTask, lastFinishedTask, rememberedSessionId: lastMainRouteSessionIdRef.current }) : undefined,
-    [explicitSessionId, focusedTask, lastFinishedTask, mainRoute, pendingNewSession]
+    () => {
+      if (mainRoute !== "/main") {
+        return undefined;
+      }
+
+      const resolved = resolvePetMainRouteSessionId({
+        explicitSessionId,
+        pendingNewSession,
+        focusedTask,
+        lastFinishedTask,
+        rememberedSessionId: lastMainRouteSessionIdRef.current,
+        isSessionOpenable
+      });
+      if (resolved) {
+        return resolved;
+      }
+      if (pendingNewSession) {
+        return undefined;
+      }
+
+      // Every remembered candidate was archived: land on what the pet still shows.
+      return miniTaskListItems.find((item) => isSessionOpenable(item.sessionId))?.sessionId;
+    },
+    [explicitSessionId, focusedTask, isSessionOpenable, lastFinishedTask, mainRoute, miniTaskListItems, pendingNewSession]
   );
 
   useEffect(() => {
@@ -1287,14 +1353,31 @@ export function PetPageView({ bus, mainRoute = "/main", onNavigate, onPetWindowC
 
   useEffect(() => {
     const selectedSessionId = lastMainRouteSessionIdRef.current;
-    if (selectedSessionId && !tasks.some((task) => task.sessionId === selectedSessionId)) {
+    if (selectedSessionId
+      && (!tasks.some((task) => isSamePetSession(task.sessionId, selectedSessionId))
+        || !isSessionOpenable(selectedSessionId))) {
       lastMainRouteSessionIdRef.current = null;
     }
-  }, [tasks]);
+    if (explicitSessionId && !isSessionOpenable(explicitSessionId)) {
+      setExplicitSessionId(null);
+    }
+  }, [explicitSessionId, isSessionOpenable, tasks]);
 
   const navigateToMain = useCallback((sessionIdOverride?: string) => {
-    const agentChatId = mainRoute === "/main" ? sessionIdOverride ?? resolveMainRouteSessionId() : undefined;
-    const target: { route: AppRoutePath; agentChatId?: string } = agentChatId ? { route: mainRoute, agentChatId } : { route: mainRoute };
+    const requestedSessionId = mainRoute === "/main" && sessionIdOverride && isSessionOpenable(sessionIdOverride)
+      ? sessionIdOverride
+      : undefined;
+    const agentChatId = mainRoute === "/main" ? requestedSessionId ?? resolveMainRouteSessionId() : undefined;
+    // An app-owned chat belongs to its app: hand the chat id over so the app page
+    // resumes that conversation instead of dropping the user into a blank one.
+    const appTask = agentChatId ? tasks.find((task) => isSamePetSession(task.sessionId, agentChatId)) ?? null : null;
+    const appId = mainRoute === "/main" ? appTask?.appId : undefined;
+    const route: AppRoutePath = appId ? "/apps" : mainRoute;
+    const target: { route: AppRoutePath; agentChatId?: string; appId?: string } = {
+      route,
+      ...(agentChatId ? { agentChatId } : {}),
+      ...(appId ? { appId } : {})
+    };
     rememberFocusSession(target.agentChatId);
     if (typeof window !== "undefined" && window.memmy?.setPetWindow) {
       void window.memmy.setPetWindow(false, target).catch((error: unknown) => {
@@ -1303,8 +1386,8 @@ export function PetPageView({ bus, mainRoute = "/main", onNavigate, onPetWindowC
     } else {
       onPetWindowChange?.(false);
     }
-    onNavigate(mainRoute);
-  }, [mainRoute, onNavigate, onPetWindowChange, resolveMainRouteSessionId]);
+    onNavigate(route);
+  }, [isSessionOpenable, mainRoute, onNavigate, onPetWindowChange, resolveMainRouteSessionId, tasks]);
 
   const navigateToAvatarSettings = useCallback(() => {
     if (typeof window !== "undefined" && window.memmy?.setPetWindow) {
@@ -1325,8 +1408,18 @@ export function PetPageView({ bus, mainRoute = "/main", onNavigate, onPetWindowC
   }, []);
 
   const decideSession = useCallback(
-    () => explicitSessionId ?? decidePetSessionId({ pendingNewSession, focusedTask, lastFinishedTask }),
-    [explicitSessionId, focusedTask, lastFinishedTask, pendingNewSession]
+    () => {
+      // New input must not land in an archived chat; fall through to the next
+      // candidate and create a fresh session when none is openable.
+      const candidates = [explicitSessionId, decidePetSessionId({ pendingNewSession, focusedTask, lastFinishedTask })];
+      for (const candidate of candidates) {
+        if (candidate && isSessionOpenable(candidate)) {
+          return candidate;
+        }
+      }
+      return undefined;
+    },
+    [explicitSessionId, focusedTask, isSessionOpenable, lastFinishedTask, pendingNewSession]
   );
 
   /**

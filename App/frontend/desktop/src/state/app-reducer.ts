@@ -6,6 +6,7 @@ import type { ModelProviderConfig } from "../api/config-client.js";
 import type { LegalDocumentKind } from "../legal/legal-content.js";
 import type { AgentSourceScanCompletion, AgentSourceScanProgress, AppAction, EventConnectionStatus } from "./app-actions.js";
 import { agentReducer, initialAgentState, type AgentAction, type AgentState } from "./agent-chat-slice.js";
+import { appsReducer, initialAppsState, type AppPageError, type AppPageTarget, type AppsState } from "./apps-slice.js";
 import { initialToolsState, toolsReducer, type ToolsAction, type ToolsState } from "./tools-slice.js";
 import type { NavigationRequest } from "./navigation-requests.js";
 
@@ -22,6 +23,8 @@ export interface NavigationState {
   history: AppRoutePath[];
   preferredMode: PreferredMode | null;
   pendingRequest: NavigationRequest | null;
+  appPage: AppPageTarget | null;
+  appPageError: AppPageError | null;
 }
 
 /** Contract for agent sources state. */
@@ -82,6 +85,7 @@ export interface AppState {
   legalDocument: LegalDocumentKind | null;
   invitationToast: InvitationToastState | null;
   tools: ToolsState;
+  apps: AppsState;
 }
 
 const defaultScanPreferences: ScanPreferences = {
@@ -128,7 +132,9 @@ export function createInitialAppState(): AppState {
       currentPath: "/welcome",
       history: ["/welcome"],
       preferredMode: null,
-      pendingRequest: null
+      pendingRequest: null,
+      appPage: null,
+      appPageError: null
     },
     agentSources: {
       items: [],
@@ -163,7 +169,8 @@ export function createInitialAppState(): AppState {
     },
     invitationToast: null,
     legalDocument: null,
-    tools: initialToolsState
+    tools: initialToolsState,
+    apps: initialAppsState
   };
 }
 
@@ -213,6 +220,76 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         },
         agent: agentReducer(state.agent, { type: "agent/chatViewVisibilityChanged", visible: isAgentChatViewPath(action.path) })
       };
+    case "navigation/appPageOpened":
+      return {
+        ...state,
+        navigation: {
+          ...state.navigation,
+          appPage: action.target,
+          appPageError: null,
+          currentPath: "/apps",
+          history: state.navigation.currentPath === "/apps"
+            ? state.navigation.history
+            : [...state.navigation.history, "/apps"],
+          pendingRequest: null
+        },
+        agent: agentReducer(state.agent, { type: "agent/chatViewVisibilityChanged", visible: isAgentChatViewPath("/apps") })
+      };
+    case "navigation/appPageFailed":
+      return {
+        ...state,
+        navigation: {
+          ...state.navigation,
+          appPage: null,
+          appPageError: {
+            appId: action.appId,
+            ...(action.target ? { target: action.target } : {}),
+            ...(action.chatId ? { chatId: action.chatId } : {}),
+            ...(action.openPanel ? { openPanel: true } : {}),
+            error: action.error
+          },
+          currentPath: "/apps",
+          history: state.navigation.currentPath === "/apps"
+            ? state.navigation.history
+            : [...state.navigation.history, "/apps"],
+          pendingRequest: null
+        },
+        agent: agentReducer(state.agent, { type: "agent/chatViewVisibilityChanged", visible: isAgentChatViewPath("/apps") })
+      };
+    case "navigation/appPageCleared":
+      return {
+        ...state,
+        navigation: { ...state.navigation, appPage: null, appPageError: null }
+      };
+    case "navigation/appPagePanelConsumed":
+      return state.navigation.appPage
+        ? {
+            ...state,
+            navigation: {
+              ...state.navigation,
+              appPage: { ...state.navigation.appPage, openPanel: undefined }
+            }
+          }
+        : state;
+    case "apps/loadStarted":
+    case "apps/loadFailed":
+      return { ...state, apps: appsReducer(state.apps, action) };
+    case "apps/loadSucceeded": {
+      const apps = appsReducer(state.apps, action);
+      const openAppId = state.navigation.appPage?.appId;
+      // An organization switch can remove the app that is currently open. The
+      // agent already refuses its tools and bridge calls; leaving the page up
+      // would render a shell whose every request fails, so drop it here and let
+      // the shell fall back to the app list.
+      if (openAppId && !apps.items.some((item) => item.id === openAppId)) {
+        return {
+          ...state,
+          apps,
+          navigation: { ...state.navigation, appPage: null, appPageError: null }
+        };
+      }
+      return { ...state, apps };
+    }
     case "navigation/openMemoryReference":
       return {
         ...state,

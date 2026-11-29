@@ -110,7 +110,10 @@ import { MessageTool, type MessageSendCallback } from "./tools/message.js";
 import { FileStateStore } from "./tools/file-state.js";
 import { connectMissingServers, handleRuntimeControl, reloadLock, runtimeLines as mcpRuntimeLines, sessionExtra as mcpSessionExtra } from "./tools/mcp.js";
 import { handleAppRuntimeControl } from "../../apps/bridge.js";
+import { handleAppHostRuntimeControl } from "../../apps/host-control.js";
+import { appContextRuntimeLines, normalizeWebuiAppContext } from "../../apps/context.js";
 import { AppManager } from "../../apps/manager.js";
+import { readAppIdentityFromEnv } from "../../apps/identity.js";
 import { loadAppRegistry } from "../../apps/registry.js";
 import { resolveAppRoots } from "../../apps/roots.js";
 import { BrowserSessionManager, type BrowserScope } from "./tools/browser.js";
@@ -1147,6 +1150,7 @@ export class AgentLoop {
       this.apps = new AppManager({
         entries,
         roots,
+        identity: readAppIdentityFromEnv(),
         registerTool: (tool) => this.tools.register(tool),
         unregisterTool: (name) => this.tools.unregister(name),
         logger: console,
@@ -2732,9 +2736,11 @@ export class AgentLoop {
     ) {
       this.clearQueueSteerTransferMetadata(session, msg.metadata.client_request_id);
     }
+    const appContext = normalizeWebuiAppContext(msg.metadata?.webui_app_context);
     const metadataExtra = {
       ...(mediaPaths.length ? { media: [...mediaPaths] } : {}),
       ...mcpSessionExtra(msg.metadata),
+      ...(appContext ? { webui_app_context: appContext } : {}),
       ...(typeof msg.metadata?.client_request_id === "string"
         ? {
             client_request_id: msg.metadata.client_request_id,
@@ -3034,6 +3040,7 @@ export class AgentLoop {
         ...mcpRuntimeLines(msg, {
           availableServerNames: new Set(Object.keys(this.mcpServers ?? {})),
         }),
+        ...appContextRuntimeLines(msg.metadata),
       ],
       hook: this.lifecycleHook(),
       sessionWorkspace,
@@ -4015,6 +4022,7 @@ export class AgentLoop {
           ...mcpRuntimeLines(ctx.msg, {
             availableServerNames: new Set(Object.keys(this.mcpServers ?? {})),
           }),
+          ...appContextRuntimeLines(ctx.msg.metadata),
         ],
         hook: this.lifecycleHook(),
         sessionWorkspace,
@@ -5272,6 +5280,7 @@ export class AgentLoop {
         msg,
         publishInbound: (message) => this.bus.publishInbound(message),
       })) continue;
+      if (await handleAppHostRuntimeControl({ apps: this.apps, msg })) continue;
       const raw = msg.content.trim();
       const effectiveKey = this.effectiveSessionKey(msg);
       const deletionQueue = this.sessionDeletionQueues.get(effectiveKey);

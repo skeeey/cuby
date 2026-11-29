@@ -4,6 +4,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { OutboundMessage } from "../../core/runtime-messages/index.js";
 import { getDataDir, getMediaDir } from "../../config/paths.js";
+import { safeAttachmentName } from "./attachment-name.js";
 import { BaseChannel } from "./base.js";
 
 export const TYPING_NOTICE_TIMEOUT_MS = 30_000;
@@ -31,9 +32,12 @@ function formatMarker(template: string, value: string): string {
   return template.replace("{}", value);
 }
 
+/**
+ * Matrix sends `event.body` and filenames with full-width brackets and CJK names,
+ * and callers fall back themselves, so an empty result is a valid answer here.
+ */
 function safeFilename(name: string): string {
-  const base = path.basename(String(name || "").trim());
-  return base.replace(/[^\w.\-()[\]（）【】\u4e00-\u9fff]+/gu, "_").replace(/^[._ ]+|[._ ]+$/g, "");
+  return safeAttachmentName(name, "", { unicode: true, extra: "()[]（）【】" });
 }
 
 function sleep(ms: number): Promise<void> {

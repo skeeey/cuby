@@ -5,6 +5,7 @@ import { InboundMessage, OutboundMessage } from "../../core/runtime-messages/ind
 import { getMediaDir } from "../../config/paths.js";
 import { isApproved } from "../channel-auth/index.js";
 import { splitMessage } from "../../utils/helpers.js";
+import { safeAttachmentName } from "./attachment-name.js";
 import { BaseChannel, type ChannelHandleMessageOptions } from "./base.js";
 
 export const TYPING_NOTICE_TIMEOUT_MS = 30_000;
@@ -24,7 +25,7 @@ function utf16Len(value: string): number {
 }
 
 function safeFilename(name: string): string {
-  return path.basename(name || "attachment").replace(/[^\w.\-]+/g, "_") || "attachment";
+  return safeAttachmentName(name, "attachment");
 }
 
 function expandHome(value: string): string {

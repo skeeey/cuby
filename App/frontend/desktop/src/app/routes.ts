@@ -19,7 +19,8 @@ export type AppRoutePath =
   | "/memory"
   | "/knowledge"
   | "/memory-sources"
-  | "/settings";
+  | "/settings"
+  | "/apps";
 
 const CURRENT_ROUTE_STORAGE_KEY = "memmy.currentRoute";
 export const FOCUSED_AGENT_CHAT_STORAGE_KEY = "memmy.focusSessionId";
@@ -27,6 +28,7 @@ export const FOCUSED_AGENT_CHAT_STORAGE_KEY = "memmy.focusSessionId";
 const TOKEN_EXHAUSTED_DISMISSED_STORAGE_KEY = "memmy.tokenExhaustedDismissed";
 const DEFERRED_IMPROVEMENT_PENDING_STORAGE_KEY = "memmy.deferredImprovementPending";
 const AGENT_CHAT_ID_PATTERN = /^[A-Za-z0-9_:-]{1,128}$/;
+const APP_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,96}$/;
 const ROUTE_HASH_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
 
 interface FocusStorageLike {
@@ -56,7 +58,8 @@ export const routeTable: Record<AppRoutePath, AppRouteDefinition> = {
   "/memory": { path: "/memory", navKey: "nav.memory", requiresBootstrap: true },
   "/knowledge": { path: "/knowledge", navKey: "nav.knowledge", requiresBootstrap: true },
   "/memory-sources": { path: "/memory-sources", navKey: "nav.memory", requiresBootstrap: true },
-  "/settings": { path: "/settings", navKey: "nav.settings", requiresBootstrap: true }
+  "/settings": { path: "/settings", navKey: "nav.settings", requiresBootstrap: true },
+  "/apps": { path: "/apps", navKey: "nav.apps", requiresBootstrap: true }
 };
 
 /** Contract for resolve initial view input. */
@@ -127,6 +130,8 @@ export interface MainWindowRouteTarget {
   route?: string | null;
   hash?: string | null;
   agentChatId?: string | null;
+  /** Set with route "/apps" to open an app page on a specific conversation. */
+  appId?: string | null;
 }
 
 /** Contract for resolved main window route target. */
@@ -134,6 +139,7 @@ export interface ResolvedMainWindowRouteTarget {
   route: AppRoutePath | null;
   hash: string | null;
   agentChatId: string | null;
+  appId: string | null;
 }
 
 /**
@@ -394,10 +400,13 @@ export function resolveMainWindowRouteTarget(target: MainWindowRouteTarget | nul
   const route = rawRoute && rawRoute in routeTable && rawRoute !== "/pet" ? rawRoute as AppRoutePath : null;
   const hash = typeof target?.hash === "string" && ROUTE_HASH_PATTERN.test(target.hash) ? target.hash : null;
 
+  const appId = route === "/apps" ? normalizeAppId(target?.appId) : null;
+
   return {
     route,
     hash,
-    agentChatId: route === "/main" ? normalizeAgentChatId(target?.agentChatId) : null
+    agentChatId: route === "/main" || (route === "/apps" && appId) ? normalizeAgentChatId(target?.agentChatId) : null,
+    appId
   };
 }
 
@@ -438,6 +447,12 @@ export function clearFocusedAgentTarget(
   } catch {
     // URL cleanup should not block route navigation.
   }
+}
+
+/** Normalizes an app id carried by a window route target. */
+export function normalizeAppId(value: string | null | undefined): string | null {
+  const cleaned = value?.trim() ?? "";
+  return APP_ID_PATTERN.test(cleaned) ? cleaned : null;
 }
 
 export function normalizeAgentChatId(value: string | null | undefined): string | null {
@@ -711,7 +726,7 @@ function isAppRoutePath(value: string | null): value is AppRoutePath {
 }
 
 function isRestorableRoute(path: AppRoutePath): boolean {
-  return path === "/main" || path === "/pet" || path === "/tools" || path === "/memory" || path === "/memory-sources" || path === "/settings";
+  return path === "/main" || path === "/pet" || path === "/tools" || path === "/memory" || path === "/memory-sources" || path === "/settings" || path === "/apps";
 }
 
 function isPostOnboardingRoute(path: AppRoutePath): boolean {

@@ -293,8 +293,35 @@ describe("WebSocket channel", () => {
     expect(channel.subscriptions.size).toBe(0);
   });
 
-  it("coalesces a first-message retry after its empty session binding has been persisted", async () => {
+  it("carries app provenance on a host-panel message", async () => {
     const bus = new MessageBus();
+    const channel = webuiChannel(bus);
+    const ws = connection();
+    await channel.dispatchEnvelope(ws, "owner", {
+      type: "message",
+      chat_id: "app-panel-chat",
+      content: "here are my notes",
+      webui: true,
+      client_request_id: "abababab-abab-4bab-8bab-abababababab",
+      target: { kind: "standalone" },
+      source: "mcp-app",
+      app_id: "example-notes",
+      view_id: "view-1",
+      app_controlled: true,
+      app_context: { appId: "example-notes", name: "Example Notes" },
+    });
+
+    const inbound = await bus.nextInbound();
+    expect(inbound.metadata).toMatchObject({
+      source: "mcp-app",
+      appId: "example-notes",
+      viewId: "view-1",
+      appControlled: true,
+      webui_app_context: { appId: "example-notes", name: "Example Notes" },
+    });
+  });
+
+  it("coalesces a first-message retry after its empty session binding has been persisted", async () => {    const bus = new MessageBus();
     const channel = webuiChannel(bus);
     const first = connection();
     const duplicate = connection();
@@ -3027,5 +3054,184 @@ describe("WebSocketChannel memmy parity cases", () => {
       ok: true,
       result: { content: [] },
     });
+  });
+
+  it("lists apps over GET /api/apps", async () => {
+    const bus = new MessageBus();
+    const channel = webuiChannel(bus);
+    channel.apiTokens.set("api-token", Number.POSITIVE_INFINITY);
+
+    const pending = channel.dispatchHttp({}, {
+      path: "/api/apps",
+      headers: { authorization: "Bearer api-token" },
+    });
+    const inbound = await bus.nextInbound();
+    expect(inbound.metadata).toMatchObject({ runtimeControl: "apps", action: "list" });
+    (inbound.metadata.ack as any).resolve({ ok: true, result: { apps: [{ id: "demo" }] } });
+
+    const response = await pending;
+    expect(response?.status).toBe(200);
+    expect(JSON.parse(String(response?.body))).toEqual({ apps: [{ id: "demo" }] });
+  });
+
+  it("rejects unauthenticated app list requests", async () => {
+    const channel = webuiChannel(new MessageBus());
+    const response = await channel.dispatchHttp({}, { path: "/api/apps", headers: {} });
+    expect(response?.status).toBe(401);
+  });
+
+  it("applies a claimed identity before listing over POST /api/apps", async () => {
+    const bus = new MessageBus();
+    const channel = webuiChannel(bus);
+    channel.apiTokens.set("api-token", Number.POSITIVE_INFINITY);
+    const identity = { signedIn: true, username: "a@b.c", organizationName: "yeebo" };
+
+    const pending = channel.dispatchHttp({}, {
+      path: "/api/apps",
+      headers: { authorization: "Bearer api-token" },
+      body: JSON.stringify({ identity }),
+    });
+
+    const applied = await bus.nextInbound();
+    expect(applied.metadata).toMatchObject({ runtimeControl: "apps", action: "identity", identity });
+    (applied.metadata.ack as any).resolve({ ok: true, result: {} });
+
+    const listed = await bus.nextInbound();
+    expect(listed.metadata).toMatchObject({ runtimeControl: "apps", action: "list" });
+    (listed.metadata.ack as any).resolve({ ok: true, result: { apps: [{ id: "finance" }] } });
+
+    const response = await pending;
+    expect(response?.status).toBe(200);
+    expect(JSON.parse(String(response?.body))).toEqual({ apps: [{ id: "finance" }] });
+  });
+
+  it("fails the list when the identity cannot be applied", async () => {
+    const bus = new MessageBus();
+    const channel = webuiChannel(bus);
+    channel.apiTokens.set("api-token", Number.POSITIVE_INFINITY);
+
+    const pending = channel.dispatchHttp({}, {
+      path: "/api/apps",
+      headers: { authorization: "Bearer api-token" },
+      body: JSON.stringify({ identity: { signedIn: true, organizationName: "yeebo" } }),
+    });
+    const applied = await bus.nextInbound();
+    (applied.metadata.ack as any).resolve({ ok: false, error: "app host is unavailable" });
+
+    const response = await pending;
+    // Not a stale list: answering 200 here would show the previous account's apps.
+    expect(response?.status).toBe(503);
+  });
+
+  it("rejects a malformed app list body without touching the app host", async () => {
+    const channel = webuiChannel(new MessageBus());
+    channel.apiTokens.set("api-token", Number.POSITIVE_INFINITY);
+
+    const response = await channel.dispatchHttp({}, {
+      path: "/api/apps",
+      headers: { authorization: "Bearer api-token" },
+      body: JSON.stringify({ identity: { signedIn: "yes" } }),
+    });
+    expect(response?.status).toBe(400);
+  });
+
+  it("opens an app with a hidden bridge chat and writes no transcript", async () => {
+    const bus = new MessageBus();
+    const channel = webuiChannel(bus);
+    const ws = connection();
+    const requestId = "22222222-2222-4222-8222-222222222222";
+    const dispatch = channel.dispatchEnvelope(ws, "client-1", {
+      type: "apps_open",
+      request_id: requestId,
+      app_id: "demo",
+    });
+
+    const inbound = await bus.nextInbound();
+    expect(inbound.metadata).toMatchObject({ runtimeControl: "apps", action: "open", appId: "demo" });
+    const bridgeChatId = String(inbound.metadata.sessionKey).replace("websocket:", "");
+    (inbound.metadata.ack as any).resolve({ ok: true, result: { view: { viewId: "v1" } } });
+    await dispatch;
+
+    expect(sent(ws)).toMatchObject({
+      event: "apps_open_result",
+      request_id: requestId,
+      ok: true,
+      bridge_chat_id: bridgeChatId,
+      view: { viewId: "v1" },
+    });
+    expect(((channel as any).connectionChats.get(ws) as Set<string>).has(bridgeChatId)).toBe(true);
+    expect(fs.existsSync(webuiTranscriptPath(`websocket:${bridgeChatId}`))).toBe(false);
+  });
+
+  it("reuses a native chat id for the app bridge", async () => {
+    const bus = new MessageBus();
+    const channel = webuiChannel(bus);
+    const ws = connection();
+    const nativeChatId = "11111111-1111-4111-8111-111111111111";
+    const dispatch = channel.dispatchEnvelope(ws, "client-1", {
+      type: "apps_open",
+      request_id: "33333333-3333-4333-8333-333333333333",
+      app_id: "demo",
+      chat_id: nativeChatId,
+    });
+
+    const inbound = await bus.nextInbound();
+    (inbound.metadata.ack as any).resolve({ ok: true, result: { view: { viewId: "v1" } } });
+    await dispatch;
+
+    expect(sent(ws)).toMatchObject({ ok: true, bridge_chat_id: nativeChatId });
+  });
+
+  it("does not reuse an external chat id for the app bridge", async () => {
+    const bus = new MessageBus();
+    const channel = webuiChannel(bus);
+    const ws = connection();
+    const externalChatId = "ext_external_chat";
+    const dispatch = channel.dispatchEnvelope(ws, "client-1", {
+      type: "apps_open",
+      request_id: "44444444-4444-4444-8444-444444444444",
+      app_id: "demo",
+      chat_id: externalChatId,
+    });
+
+    const inbound = await bus.nextInbound();
+    (inbound.metadata.ack as any).resolve({ ok: true, result: { view: { viewId: "v1" } } });
+    await dispatch;
+
+    const result = sent(ws);
+    expect(result).toMatchObject({ ok: true });
+    expect(result.bridge_chat_id).not.toBe(externalChatId);
+  });
+
+  it("keeps the app page workspace for reverse calls", async () => {
+    const bus = new MessageBus();
+    const channel = webuiChannel(bus);
+    const workspace = channel.workspacePath;
+    const ws = connection();
+
+    const open = channel.dispatchEnvelope(ws, "client-1", {
+      type: "apps_open",
+      request_id: "55555555-5555-4555-8555-555555555555",
+      app_id: "demo",
+      target: { kind: "standalone" },
+    });
+    const openInbound = await bus.nextInbound();
+    const bridgeChatId = String(openInbound.metadata.sessionKey).replace("websocket:", "");
+    (openInbound.metadata.ack as any).resolve({ ok: true, result: { view: { viewId: "v1" } } });
+    await open;
+
+    const call = channel.dispatchEnvelope(ws, "client-1", {
+      type: "app_bridge",
+      request_id: "66666666-6666-4666-8666-666666666666",
+      chat_id: bridgeChatId,
+      app_id: "demo",
+      view_id: "v1",
+      method: "tools/call",
+      params: { name: "hello", arguments: {} },
+    });
+    const callInbound = await bus.nextInbound();
+    expect(callInbound.metadata.workspace).toBe(workspace);
+    (callInbound.metadata.ack as any).resolve({ ok: true, result: {} });
+    await call;
   });
 });

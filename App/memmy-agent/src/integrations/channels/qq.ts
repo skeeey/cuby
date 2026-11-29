@@ -3,13 +3,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { OutboundMessage } from "../../core/runtime-messages/index.js";
 import { getMediaDir } from "../../config/paths.js";
+import { safeAttachmentName } from "./attachment-name.js";
 import { BaseChannel } from "./base.js";
 
 export const QQ_FILE_TYPE_IMAGE = 1;
 export const QQ_FILE_TYPE_FILE = 4;
 
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ico", ".svg"]);
-const SAFE_NAME_RE = /[^\w.\-()[\]（）【】\u4e00-\u9fff]+/gu;
 
 function coalesce<T>(...values: T[]): T | undefined {
   return values.find((value) => value !== undefined && value !== null && value !== "") as T | undefined;
@@ -23,9 +23,12 @@ function isNetworkError(error: any): boolean {
   );
 }
 
+/**
+ * QQ names are user-facing and often Chinese, and callers default an empty
+ * result themselves, so unicode and brackets are kept and `""` may come back.
+ */
 export function sanitizeFilename(name: string): string {
-  const base = path.basename(String(name || "").trim());
-  return base.replace(SAFE_NAME_RE, "_").replace(/^[._ ]+|[._ ]+$/g, "");
+  return safeAttachmentName(name, "", { unicode: true, extra: "()[]（）【】" });
 }
 
 export function isImageName(name: string): boolean {

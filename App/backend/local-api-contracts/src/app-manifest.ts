@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AppAccessSchema } from "./app-access.js";
 
 const PLATFORM_KEY_RE = /^(win32|darwin|linux)-(x64|arm64)$/;
 const APP_ID_RE = /^[a-z0-9-]+$/;
@@ -109,18 +110,43 @@ const IntegritySchema = z.object({
   algorithm: z.string().min(1),
 }).strict();
 
+/**
+ * Copy the app shows above its chat composer. It is read by people, never by the
+ * model: the only door between the agent and an app is its tools, so letting
+ * manifest text reach the prompt would be a second, unreviewed one. Describing
+ * the app *to* the model belongs in the MCP `initialize` instructions — a path the
+ * host does not consume yet (see the app-chat binding spec, TODO-4).
+ */
+const ChatSchema = z.object({
+  intro: z.string().min(1).max(200).optional(),
+  starters: z.array(z.string().min(1).max(80)).min(1).max(4).optional(),
+}).strict();
+
 export const AppManifestSchema = z.object({
   schemaVersion: z.literal(1),
   id: z.string().regex(APP_ID_RE),
   name: z.string().min(1),
   version: z.string().regex(SEMVER_RE),
   description: z.string().optional(),
+  chat: ChatSchema.optional(),
   engines: z.object({
     cuby: z.string().min(1),
   }).strict(),
+  /**
+   * Who may see this app. Omitted means `["*"]`, so existing packages stay
+   * visible without a change. Enforced by the host, not by the sidebar: a hidden
+   * app is not started and its tools are not registered.
+   */
+  access: AppAccessSchema.optional(),
   server: ServerSchema,
   credentials: z.array(CredentialSchema).optional(),
   ui: UiSchema.optional(),
+  /**
+   * Reserved for a later version. The schema accepts it so existing packages stay
+   * parseable, but nothing reads it: `SkillsLoader` only scans the workspace and
+   * builtin roots, so an app's SKILL.md is never discovered. Declaring skills is a
+   * silent no-op today — see TODO-5 in the app-chat binding spec before relying on it.
+   */
   skills: z.array(SkillSchema).optional(),
   entryPoints: z.array(EntryPointSchema).optional(),
   capabilities: CapabilitiesSchema,
@@ -153,6 +179,14 @@ export const AppManifestSchema = z.object({
       code: z.ZodIssueCode.custom,
       path: ["capabilities", "workspace"],
       message: "capabilities.workspace requires server.scope to be \"session\"",
+    });
+  }
+  const accessOrganizations = manifest.access?.organizations;
+  if (accessOrganizations?.includes("*") && accessOrganizations.length > 1) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["access", "organizations"],
+      message: "\"*\" already matches every organization; list it alone or name organizations",
     });
   }
 });

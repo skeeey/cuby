@@ -3,6 +3,7 @@ import path from "node:path";
 import { OutboundMessage } from "../../core/runtime-messages/index.js";
 import { getMediaDir } from "../../config/paths.js";
 import { splitMessage } from "../../utils/helpers.js";
+import { safeAttachmentName } from "./attachment-name.js";
 import { BaseChannel } from "./base.js";
 
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -57,7 +58,7 @@ function channelAllowKeys(channel: any): Set<string> {
 }
 
 function safeFilename(name: string): string {
-  return path.basename(name).replace(/[^\w.\-]+/g, "_") || "attachment.bin";
+  return safeAttachmentName(name, "attachment.bin");
 }
 
 export class DiscordBotClient {

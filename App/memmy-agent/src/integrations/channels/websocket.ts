@@ -8,10 +8,13 @@ import os from "node:os";
 import path from "node:path";
 import { lookup as lookupMime } from "mime-types";
 import {
+  AppListRequestSchema,
   ModelCapabilitySchema,
   ModelEndpointProtocolSchema,
 } from "@memmy/local-api-contracts";
 import { requestMcpReload } from "../../core/agent-runtime/tools/mcp.js";
+import { normalizeWebuiAppContext } from "../../apps/context.js";
+import { safeAttachmentName } from "./attachment-name.js";
 import { BaseChannel, type ChannelHandleMessageOptions } from "./base.js";
 import {
   INBOUND_META_RUNTIME_CONTROL,
@@ -20,6 +23,7 @@ import {
   OutboundMessage,
   RUNTIME_CONTROL_ACK,
   RUNTIME_CONTROL_APP_BRIDGE,
+  RUNTIME_CONTROL_APPS,
   parseTurnSource,
   type TurnSource,
 } from "../../core/runtime-messages/index.js";
@@ -262,9 +266,6 @@ const MCP_PRESET_ACTIONS_BY_PATH: Record<string, string> = {
 };
 
 const MAX_WEBUI_UPLOAD_BODY_BYTES = 256 * 1024 * 1024;
-// Control characters and the escaped path separators are intentional filename exclusions.
-// eslint-disable-next-line no-control-regex, no-useless-escape
-const UNSAFE_FILENAME_CHARS = /[<>:"\/\\|?*\x00-\x1F]/g;
 const IMAGE_MIME_ALLOWED = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const DOCUMENT_MIME_BY_EXTENSION: Record<string, string> = {
   ".pdf": "application/pdf",
@@ -688,6 +689,7 @@ export class WebSocketChannel extends BaseChannel {
   subscriptions = new Map<string, Set<any>>();
   connectionChats = new Map<any, Set<string>>();
   connectionDefaultChats = new Map<any, string>();
+  private readonly appBridgeWorkspaces = new WeakMap<any, Map<string, string>>();
   issuedTokens = new Map<string, number>();
   apiTokens = new Map<string, number>();
   streamTextBuffers = new Map<string, string[]>();
@@ -851,6 +853,7 @@ export class WebSocketChannel extends BaseChannel {
     this.connectionChats.delete(connection);
     this.connectionDefaultChats.delete(connection);
     this.connectionSurface.delete(connection);
+    this.appBridgeWorkspaces.delete(connection);
   }
 
   safeCleanupConnection(connection: any): void {
@@ -1187,6 +1190,28 @@ export class WebSocketChannel extends BaseChannel {
     };
   }
 
+  private resolveAppsOpenWorkspace(chatId: string | null, targetValue: unknown): string {
+    if (chatId) {
+      const sessionKey = this.canonicalSessionKeyForChatId(chatId) ?? `websocket:${chatId}`;
+      const session = this.sessionManager?.get?.(sessionKey) as Session | null;
+      if (session) {
+        try {
+          return readWebuiSessionBinding(session).cwd;
+        } catch {
+          // Fall through to the explicit target or the default workspace.
+        }
+      }
+    }
+    const target = this.parseWebuiSessionTarget(targetValue);
+    if (target?.kind === "project") {
+      const store = this.requireProjectStore();
+      const project = store.getActive(target.projectId);
+      if (!project) throw new WebuiProjectError("project_not_found", 404);
+      return assertWebuiWorkspaceAvailable(project.rootPath);
+    }
+    return assertWebuiWorkspaceAvailable(this.workspacePath);
+  }
+
   async maybePushActiveGoalState(chatId: string): Promise<void> {
     if (!this.sessionManager) return;
     const sessionKey = this.canonicalSessionKeyForChatId(chatId);
@@ -1431,6 +1456,86 @@ export class WebSocketChannel extends BaseChannel {
   handleSettings(request: any): HttpLikeResponse {
     if (!this.checkApiToken(request)) return httpError(401, "Unauthorized");
     return httpJsonResponse(this.withSettingsRestartState(settingsPayload()));
+  }
+
+  async handleAppsList(request: any): Promise<HttpLikeResponse> {
+    if (!this.checkApiToken(request)) return httpError(401, "Unauthorized");
+
+    // `GET` reads with whatever identity the agent already believes. `POST` carries
+    // a claimed identity first, in the same round trip as the list, so the sidebar
+    // can never render against the previous identity — that is the state where an
+    // app is still listed but `apps/open` rejects it.
+    const bodyText = requestBodyText(request).trim();
+    if (bodyText) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(bodyText);
+      } catch {
+        return httpError(400, "invalid request body");
+      }
+      const body = AppListRequestSchema.safeParse(parsed);
+      if (!body.success) return httpError(400, "invalid request body");
+      if (body.data.identity !== undefined) {
+        const failure = await this.applyAppIdentity(body.data.identity);
+        if (failure) return httpError(503, failure);
+      }
+    }
+
+    const ack = createAppBridgeAck();
+    await this.bus.publishInbound(new InboundMessage({
+      channel: "system",
+      chatId: "runtime",
+      senderId: "app-host",
+      content: "apps",
+      metadata: {
+        [INBOUND_META_RUNTIME_CONTROL]: RUNTIME_CONTROL_APPS,
+        action: "list",
+        [RUNTIME_CONTROL_ACK]: ack,
+      },
+    }));
+    const result = await Promise.race([
+      ack.promise,
+      new Promise<Record<string, any>>((resolve) => {
+        const timer = setTimeout(() => resolve({ ok: false, error: "timeout" }), 5000);
+        timer.unref?.();
+      }),
+    ]);
+    if (!result?.ok) {
+      return httpError(503, String(result?.error ?? "app host unavailable"));
+    }
+    return httpJsonResponse(result.result as Record<string, any>);
+  }
+
+  /**
+   * Hands the claimed identity to the app host and waits for it to settle.
+   *
+   * Waiting matters: the host tears down connections that were pinned to the old
+   * identity and starts the newly visible apps. Returning early would let the
+   * caller list a half-torn-down host and render an app set that never existed.
+   * The ceiling is generous because a start can spawn an MCP server.
+   */
+  private async applyAppIdentity(identity: unknown): Promise<string | null> {
+    const ack = createAppBridgeAck();
+    await this.bus.publishInbound(new InboundMessage({
+      channel: "system",
+      chatId: "runtime",
+      senderId: "app-host",
+      content: "apps",
+      metadata: {
+        [INBOUND_META_RUNTIME_CONTROL]: RUNTIME_CONTROL_APPS,
+        action: "identity",
+        [RUNTIME_CONTROL_ACK]: ack,
+        identity,
+      },
+    }));
+    const result = await Promise.race([
+      ack.promise,
+      new Promise<Record<string, any>>((resolve) => {
+        const timer = setTimeout(() => resolve({ ok: false, error: "timed out applying account identity" }), 45_000);
+        timer.unref?.();
+      }),
+    ]);
+    return result?.ok ? null : String(result?.error ?? "app host unavailable");
   }
 
   withSettingsRestartState(payload: Record<string, any>, { section = null }: { section?: string | null } = {}): Record<string, any> {
@@ -2803,6 +2908,7 @@ export class WebSocketChannel extends BaseChannel {
     if (got === "/api/settings/image-generation/update") return this.handleSettingsImageGenerationUpdate(request);
     if (got === "/api/settings/mcp-presets") return this.handleSettingsMcpPresets(request);
     if (MCP_PRESET_ACTIONS_BY_PATH[got]) return this.handleSettingsMcpPresets(request, MCP_PRESET_ACTIONS_BY_PATH[got]);
+    if (got === "/api/apps") return this.handleAppsList(request);
     let match = got.match(/^\/api\/sessions\/([^/]+)\/messages$/);
     if (match) return this.handleSessionMessages(request, match[1]);
     match = got.match(/^\/api\/sessions\/([^/]+)\/environment$/);
@@ -3486,6 +3592,14 @@ export class WebSocketChannel extends BaseChannel {
     }
     if (queueSurface) metadata.webui_queue_surface = queueSurface;
     if (language) metadata.webui_language = language;
+    if (envelope.source === "mcp-app") {
+      metadata.source = "mcp-app";
+      metadata.appControlled = envelope.app_controlled === true;
+      if (typeof envelope.app_id === "string") metadata.appId = envelope.app_id;
+      if (typeof envelope.view_id === "string") metadata.viewId = envelope.view_id;
+    }
+    const appContext = normalizeWebuiAppContext(envelope.app_context);
+    if (appContext) metadata.webui_app_context = appContext;
     const mcpPresets: any[] = normalizeMcpPresetMentions(envelope.mcp_presets);
     if (!mcpPresets.length) mcpPresets.push(...normalizeMentionList(envelope.mcp_presets));
     if (mcpPresets.length) metadata.mcp_presets = mcpPresets;
@@ -3590,13 +3704,15 @@ export class WebSocketChannel extends BaseChannel {
         return;
       }
 
-      let workspace: string | null = null;
-      const session = this.sessionManager?.get?.(sessionKey) as Session | null;
-      if (session) {
-        try {
-          workspace = readWebuiSessionBinding(session).cwd;
-        } catch {
-          workspace = null;
+      let workspace: string | null = this.appBridgeWorkspaces.get(connection)?.get(chatId) ?? null;
+      if (workspace == null) {
+        const session = this.sessionManager?.get?.(sessionKey) as Session | null;
+        if (session) {
+          try {
+            workspace = readWebuiSessionBinding(session).cwd;
+          } catch {
+            workspace = null;
+          }
         }
       }
 
@@ -3638,6 +3754,108 @@ export class WebSocketChannel extends BaseChannel {
         event: "app_bridge_result",
         request_id: requestId,
         ...result,
+      });
+      return;
+    }
+    if (type === "apps_open") {
+      const requestId = typeof envelope.request_id === "string" && UUID_RE.test(envelope.request_id)
+        ? envelope.request_id
+        : "";
+      const appId = typeof envelope.app_id === "string" ? envelope.app_id.trim() : "";
+      const rawChatId = envelope.chat_id;
+      const chatId = typeof rawChatId === "string" && isValidGuiChatId(rawChatId) ? rawChatId : "";
+      const targetValue = envelope.target;
+      if (
+        !requestId
+        || !appId
+        || (rawChatId != null && !chatId)
+        || (targetValue != null && !this.parseWebuiSessionTarget(targetValue))
+      ) {
+        await this.safeSendTo(connection, {
+          event: "apps_open_result",
+          request_id: requestId,
+          ok: false,
+          error: "invalid_request",
+          reason: "invalid_request",
+        });
+        return;
+      }
+
+      const reuseChat = Boolean(chatId) && !isExternalGuiChatId(chatId);
+      let bridgeChatId: string;
+      let workspace: string;
+      try {
+        bridgeChatId = reuseChat ? chatId : crypto.randomUUID();
+        this.attachConnection(connection, bridgeChatId);
+        workspace = this.resolveAppsOpenWorkspace(reuseChat ? chatId : null, targetValue);
+      } catch (error) {
+        await this.safeSendTo(connection, {
+          event: "apps_open_result",
+          request_id: requestId,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+          reason: "invalid_request",
+        });
+        return;
+      }
+
+      const bridgeWorkspaces = this.appBridgeWorkspaces.get(connection) ?? new Map<string, string>();
+      bridgeWorkspaces.set(bridgeChatId, workspace);
+      this.appBridgeWorkspaces.set(connection, bridgeWorkspaces);
+
+      const ack = createAppBridgeAck();
+      await this.bus.publishInbound(new InboundMessage({
+        channel: "system",
+        chatId: "runtime",
+        senderId: "app-host",
+        content: "apps",
+        metadata: {
+          [INBOUND_META_RUNTIME_CONTROL]: RUNTIME_CONTROL_APPS,
+          action: "open",
+          [RUNTIME_CONTROL_ACK]: ack,
+          appId,
+          sessionKey: `websocket:${bridgeChatId}`,
+          workspace,
+          chatId: bridgeChatId,
+        },
+      }));
+      const result = await Promise.race([
+        ack.promise,
+        new Promise<Record<string, any>>((resolve) => {
+          const timer = setTimeout(() => resolve({ ok: false, error: "timeout" }), 60_000);
+          timer.unref?.();
+        }),
+      ]);
+      if (!result?.ok) {
+        const error = typeof result?.error === "string" ? result.error : "app open failed";
+        const reason = error.includes("not found")
+          ? "app_not_found"
+          : error.includes("has no ui")
+            ? "no_ui"
+            : error.includes("entry tool")
+              ? "entry_failed"
+              : error.includes("disabled")
+                || error.includes("credentials")
+                || error.includes("not running")
+                || error.includes("not available")
+                ? "app_not_ready"
+                : "entry_failed";
+        await this.safeSendTo(connection, {
+          event: "apps_open_result",
+          request_id: requestId,
+          ok: false,
+          error,
+          reason,
+        });
+        return;
+      }
+
+      await this.safeSendTo(connection, {
+        event: "apps_open_result",
+        request_id: requestId,
+        ok: true,
+        bridge_chat_id: bridgeChatId,
+        view: result.result?.view,
       });
       return;
     }
@@ -5183,9 +5401,13 @@ function boundedNumber(value: any, min: number, max: number, field: string): num
   return parsed;
 }
 
+/**
+ * Uploads and staged artifacts keep their unicode names: this path's historical
+ * sanitizer only stripped Windows-reserved characters, and users see the name in
+ * the attachment chip, so `小短文.pdf` must not arrive as `_.pdf`.
+ */
 function safeFilename(name: string): string {
-  const base = path.basename(name || "attachment").replace(UNSAFE_FILENAME_CHARS, "_").trim();
-  return base && base !== "." && base !== ".." ? base : "attachment";
+  return safeAttachmentName(name, "attachment", { unicode: true });
 }
 
 function extensionForImageMime(mime: string): string {

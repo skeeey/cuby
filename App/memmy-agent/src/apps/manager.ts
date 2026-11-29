@@ -1,5 +1,7 @@
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import type { AppHostSummary } from "@memmy/local-api-contracts";
+import { isAppOrganizationScoped, isAppVisibleToOrganization } from "@memmy/local-api-contracts";
 import semver from "semver";
 import { VERSION } from "../version.js";
 import {
@@ -8,9 +10,15 @@ import {
   sanitizeName,
   type McpServerConnection,
 } from "../core/agent-runtime/tools/mcp.js";
+import {
+  ANONYMOUS_IDENTITY,
+  organizationDataSegment,
+  sameAppIdentity,
+  type AppIdentity,
+} from "./identity.js";
 import type { AppRegistryEntry } from "./registry.js";
 import type { AppRoots } from "./roots.js";
-import { AppViewStore } from "./view.js";
+import { AppViewStore, readUiResourceUri, type AppViewEvent } from "./view.js";
 
 export type AppState =
   | "discovered"
@@ -40,6 +48,11 @@ export type AppSessionContext = {
 export type AppManagerOptions = {
   entries: AppRegistryEntry[];
   roots: AppRoots;
+  /**
+   * Who is signed in at construction time. Defaults to anonymous, which hides
+   * every organization-scoped app rather than exposing it.
+   */
+  identity?: AppIdentity;
   registerTool: (tool: any) => void;
   unregisterTool: (name: string) => void;
   connect?: (name: string, cfg: any) => Promise<McpServerConnection>;
@@ -56,6 +69,7 @@ type AppRuntime = {
   sessionStarts: Map<string, Promise<McpServerConnection>>;
   sessionWorkspaces: Map<string, string | null>;
   idleTimers: Map<string, NodeJS.Timeout>;
+  sessionFailures: Map<string, { failures: number; nextRetryAt: number }>;
   failures: number;
   nextRetryAt: number;
 };
@@ -84,11 +98,17 @@ export class AppManager {
   private readonly logger: Pick<Console, "info" | "warn" | "error">;
   private readonly now: () => number;
   private readonly apps = new Map<string, AppRuntime>();
+  /** Apps this identity may not see: known by id so `open` can say why. */
+  private readonly hidden = new Set<string>();
+  private identity: AppIdentity;
   private initialized = false;
+  /** Serializes start/stop so two identity switches cannot both spawn servers. */
+  private lifecycle: Promise<void> = Promise.resolve();
 
   constructor(options: AppManagerOptions) {
     this.entries = options.entries;
     this.roots = options.roots;
+    this.identity = options.identity ?? ANONYMOUS_IDENTITY;
     this.registerTool = options.registerTool;
     this.unregisterTool = options.unregisterTool;
     this.connect = options.connect ?? connectMcpServer;
@@ -99,7 +119,42 @@ export class AppManager {
   async initialize(): Promise<void> {
     if (this.initialized) return;
     this.initialized = true;
-    await Promise.all(this.entries.map((entry) => this.startEntry(entry)));
+    await this.runLifecycle(() => this.startAll());
+  }
+
+  private runLifecycle(task: () => Promise<void>): Promise<void> {
+    const next = this.lifecycle.then(task, task);
+    this.lifecycle = next.catch(() => undefined);
+    return next;
+  }
+
+  getIdentity(): AppIdentity {
+    return { ...this.identity };
+  }
+
+  /**
+   * Re-evaluates every app for a new identity.
+   *
+   * Teardown is total rather than incremental: both visibility and the data
+   * directory depend on the identity, and an app server started under one
+   * organization keeps the `APP_DATA` it was given. Leaving it running while
+   * swapping directories underneath would serve the previous organization's
+   * data. Restarting everything is the only state that cannot be half-right.
+   */
+  async applyIdentity(next: AppIdentity): Promise<void> {
+    if (sameAppIdentity(this.identity, next)) return;
+    this.identity = next;
+    if (!this.initialized) return;
+    await this.runLifecycle(async () => {
+      await this.teardownAll();
+      await this.startAll();
+    });
+  }
+
+  /** Whether this identity may see the app; `dev` sources bypass the check. */
+  isVisible(entry: AppRegistryEntry): boolean {
+    if (entry.source === "dev") return true;
+    return isAppVisibleToOrganization(entry.manifest.access, this.identity.organizationName);
   }
 
   list(): AppStatus[] {
@@ -111,10 +166,165 @@ export class AppManager {
     return status ? { ...status, toolNames: [...status.toolNames], viewUris: [...status.viewUris] } : undefined;
   }
 
+  summaries(): AppHostSummary[] {
+    return [...this.apps.values()].map((runtime) => {
+      const { entry, status } = runtime;
+      const manifest = entry.manifest;
+      const ui = manifest.ui;
+      const resources = (ui?.resources ?? []).map((resource) => ({ uri: resource.uri }));
+      return {
+        id: status.id,
+        name: manifest.name,
+        ...(manifest.description ? { description: manifest.description } : {}),
+        ...(manifest.chat
+          ? {
+              chat: {
+                ...(manifest.chat.intro ? { intro: manifest.chat.intro } : {}),
+                ...(manifest.chat.starters ? { starters: [...manifest.chat.starters] } : {}),
+              },
+            }
+          : {}),
+        version: status.version,
+        source: status.source,
+        state: status.state,
+        error: status.error,
+        ui: {
+          defaultResourceUri: ui?.defaultResourceUri ?? null,
+          resources,
+          displayModes: ui?.displayModes ?? ["inline", "fullscreen"],
+          prefersBorder: ui?.prefersBorder ?? true,
+          csp: ui?.csp ?? {},
+        },
+        capabilities: {
+          openLinks: manifest.capabilities.openLinks === true,
+          downloads: manifest.capabilities.downloads === true,
+          appMessages: manifest.capabilities.appMessages,
+        },
+        entryPoints: (manifest.entryPoints ?? []).map((entryPoint) => ({
+          surface: entryPoint.surface,
+          title: entryPoint.title,
+          ...(entryPoint.description ? { description: entryPoint.description } : {}),
+          ...(entryPoint.icon ? { icon: entryPoint.icon } : {}),
+        })),
+        hasUi: resources.length > 0,
+      };
+    });
+  }
+
+  async openEntryPoint(
+    appId: string,
+    context: AppSessionContext,
+    options?: { entryPointIndex?: number },
+  ): Promise<AppViewEvent> {
+    const runtime = this.requireVisibleRuntime(appId);
+    const manifest = runtime.entry.manifest;
+    if (runtime.status.state === "disabled") {
+      throw new Error(`App ${appId} is disabled`);
+    }
+    if (runtime.status.state === "missing_credentials") {
+      throw new Error(runtime.status.error ?? `App ${appId} is missing credentials`);
+    }
+    if (manifest.server.scope === "global" && runtime.status.state === "failed") {
+      await this.retryApp(appId);
+    }
+
+    const connection = await this.sessionFor(appId, context);
+    const entryPoints = (manifest.entryPoints ?? []).filter((entryPoint) => entryPoint.surface === "home");
+    const entryPoint = entryPoints[options?.entryPointIndex ?? 0];
+    const action = entryPoint?.action;
+    const toolTimeout = manifest.server.toolTimeout ?? 30;
+    const capabilities = {
+      openLinks: manifest.capabilities.openLinks === true,
+      downloads: manifest.capabilities.downloads === true,
+      appMessages: manifest.capabilities.appMessages,
+    };
+
+    if (action?.kind === "tool") {
+      const toolDef = connection.tools.find((tool: any) => tool.name === action.tool);
+      if (!toolDef) {
+        throw new Error(`App ${appId} entry tool not found: ${action.tool}`);
+      }
+      const args = action.arguments ?? {};
+      const result = await connection.session.callTool(action.tool, args, toolTimeout);
+      if (result?.isError === true) {
+        throw new Error(`App ${appId} entry tool failed`);
+      }
+      const resourceUri = readUiResourceUri(toolDef._meta) ?? manifest.ui?.defaultResourceUri;
+      if (!resourceUri) {
+        throw new Error(`App ${appId} entry has no ui resource`);
+      }
+      return runtime.store.create({
+        appId,
+        resourceUri,
+        toolName: action.tool,
+        title: entryPoint?.title ?? manifest.name,
+        arguments: args,
+        result,
+        prefersBorder: manifest.ui?.prefersBorder,
+        csp: manifest.ui?.csp,
+        capabilities,
+        toolTimeout,
+      });
+    }
+
+    const resourceUri = manifest.ui?.defaultResourceUri ?? manifest.ui?.resources[0]?.uri;
+    if (!resourceUri) {
+      throw new Error(`App ${appId} has no ui`);
+    }
+    return runtime.store.create({
+      appId,
+      resourceUri,
+      toolName: "app_home",
+      title: entryPoint?.title ?? manifest.name,
+      arguments: {},
+      result: { content: [] },
+      prefersBorder: manifest.ui?.prefersBorder,
+      csp: manifest.ui?.csp,
+      capabilities,
+      toolTimeout,
+    });
+  }
+
+  async retryApp(appId: string): Promise<void> {
+    const runtime = this.requireVisibleRuntime(appId);
+    if (runtime.entry.manifest.server.scope !== "global") return;
+    if (runtime.status.state !== "failed") return;
+    if (runtime.failures >= 3 || this.now() < runtime.nextRetryAt) return;
+
+    runtime.status.state = "starting";
+    try {
+      const appDataDir = this.appDataDir(runtime.entry);
+      await mkdir(appDataDir, { recursive: true });
+      const connection = await this.connect(
+        appId,
+        this.buildServerConfig(runtime.entry, appDataDir, null),
+      );
+      runtime.global = connection;
+      this.registerConnectionTools(runtime, connection);
+      runtime.status.state = "ready";
+      runtime.status.error = null;
+      runtime.failures = 0;
+      runtime.nextRetryAt = 0;
+    } catch (error) {
+      runtime.failures += 1;
+      runtime.nextRetryAt = this.now() + Math.min(60_000, 1000 * 2 ** runtime.failures);
+      runtime.status.state = "failed";
+      runtime.status.error = errorMessage(error);
+      this.unregisterRuntimeTools(runtime);
+      throw error;
+    }
+  }
+
   async sessionFor(appId: string, context: AppSessionContext): Promise<McpServerConnection> {
-    const runtime = this.requireRuntime(appId);
+    const runtime = this.requireVisibleRuntime(appId);
     const scope = runtime.entry.manifest.server.scope;
     if (scope === "global") {
+      if (
+        runtime.status.state === "failed"
+        && (runtime.failures >= 3 || this.now() < runtime.nextRetryAt)
+      ) {
+        throw new Error(runtime.status.error ?? `App ${appId} is not available`);
+      }
       if (!runtime.global) throw new Error(`App ${appId} is not running`);
       return runtime.global;
     }
@@ -122,12 +332,17 @@ export class AppManager {
     if (
       runtime.status.state === "missing_credentials"
       || runtime.status.state === "disabled"
-      || (runtime.status.state === "failed" && (runtime.failures >= 3 || this.now() < runtime.nextRetryAt))
     ) {
       throw new Error(runtime.status.error ?? `App ${appId} is not available`);
     }
 
     const key = context.sessionKey ?? "default";
+    if (scope === "session") {
+      const failure = runtime.sessionFailures.get(key);
+      if (failure && failure.failures >= 3 && this.now() < failure.nextRetryAt) {
+        throw new Error(runtime.status.error ?? `App ${appId} is not available`);
+      }
+    }
     const workspace = context.workspace ?? null;
     const existing = runtime.sessions.get(key);
     if (existing) {
@@ -149,28 +364,34 @@ export class AppManager {
     if (inFlight) return inFlight;
 
     const start = (async () => {
-      const appDataDir = path.join(this.roots.data, appId);
-      await mkdir(appDataDir, { recursive: true });
-      const connection = await this.connect(
-        appId,
-        this.buildServerConfig(runtime.entry, appDataDir, workspace),
-      );
-      const raced = runtime.sessions.get(key);
-      if (raced) {
-        await closeConnection(connection);
-        return raced;
+      try {
+        const appDataDir = this.appDataDir(runtime.entry);
+        await mkdir(appDataDir, { recursive: true });
+        const connection = await this.connect(
+          appId,
+          this.buildServerConfig(runtime.entry, appDataDir, workspace),
+        );
+        const raced = runtime.sessions.get(key);
+        if (raced) {
+          await closeConnection(connection);
+          return raced;
+        }
+        runtime.sessions.set(key, connection);
+        runtime.sessionWorkspaces.set(key, workspace);
+        this.touchSession(runtime, key);
+        if (!runtime.status.toolNames.length) {
+          this.registerConnectionTools(runtime, connection);
+        }
+        runtime.sessionFailures.delete(key);
+        runtime.status.state = "ready";
+        runtime.status.error = null;
+        runtime.failures = 0;
+        runtime.nextRetryAt = 0;
+        return connection;
+      } catch (error) {
+        this.recordSessionFailure(runtime, key, error);
+        throw error;
       }
-      runtime.sessions.set(key, connection);
-      runtime.sessionWorkspaces.set(key, workspace);
-      this.touchSession(runtime, key);
-      if (!runtime.status.toolNames.length) {
-        this.registerConnectionTools(runtime, connection);
-      }
-      runtime.status.state = "ready";
-      runtime.status.error = null;
-      runtime.failures = 0;
-      runtime.nextRetryAt = 0;
-      return connection;
     })();
     runtime.sessionStarts.set(key, start);
     try {
@@ -186,20 +407,13 @@ export class AppManager {
       if (
         runtime.status.state === "missing_credentials"
         || runtime.status.state === "disabled"
-        || runtime.failures >= 3
-        || (runtime.status.state === "failed" && this.now() < runtime.nextRetryAt)
       ) {
         continue;
       }
       try {
         await this.sessionFor(runtime.entry.id, context);
       } catch (error) {
-        runtime.failures += 1;
-        runtime.nextRetryAt = this.now() + Math.min(60_000, 1000 * 2 ** runtime.failures);
-        runtime.status.state = "failed";
-        runtime.status.error = errorMessage(error);
-        this.unregisterRuntimeTools(runtime);
-        this.logger.warn(`[apps] ${runtime.entry.id} failed to start session: ${runtime.status.error}`);
+        this.logger.warn(`[apps] ${runtime.entry.id} failed to start session: ${errorMessage(error)}`);
       }
     }
   }
@@ -210,7 +424,7 @@ export class AppManager {
     args: Record<string, any>,
     context: AppSessionContext,
   ): Promise<any> {
-    const runtime = this.requireRuntime(appId);
+    const runtime = this.requireVisibleRuntime(appId);
     const connection = await this.sessionFor(appId, context);
     return connection.session.callTool(
       toolName,
@@ -220,7 +434,7 @@ export class AppManager {
   }
 
   async readResource(appId: string, uri: string, context: AppSessionContext): Promise<any> {
-    const runtime = this.requireRuntime(appId);
+    const runtime = this.requireVisibleRuntime(appId);
     const connection = await this.sessionFor(appId, context);
     return connection.session.readResource(
       uri,
@@ -228,14 +442,20 @@ export class AppManager {
     );
   }
 
+  /**
+   * Reads a persisted view result back for the renderer.
+   *
+   * The path follows the current identity, so a view recorded under a different
+   * organization resolves to `null` rather than to another organization's file.
+   */
   async readViewResult(appId: string, viewId: string): Promise<any | null> {
-    this.requireRuntime(appId);
+    const runtime = this.requireVisibleRuntime(appId);
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(viewId)) {
       return null;
     }
     try {
       const raw = await readFile(
-        path.join(this.roots.data, appId, "views", viewId, "result.json"),
+        path.join(this.appDataDir(runtime.entry), "views", viewId, "result.json"),
         "utf8",
       );
       return JSON.parse(raw);
@@ -259,9 +479,21 @@ export class AppManager {
   }
 
   async stop(): Promise<void> {
+    await this.runLifecycle(() => this.teardownAll());
+  }
+
+  /**
+   * Closes every connection and forgets the runtimes.
+   *
+   * Tools are unregistered here too: after a stop the model must not keep a tool
+   * that no longer has a server behind it, and an identity switch is a stop whose
+   * restart set is decided by the new identity.
+   */
+  private async teardownAll(): Promise<void> {
     for (const runtime of this.apps.values()) {
       for (const timer of runtime.idleTimers.values()) clearTimeout(timer);
       runtime.idleTimers.clear();
+      this.unregisterRuntimeTools(runtime);
       if (runtime.global) {
         await closeConnection(runtime.global);
         runtime.global = null;
@@ -271,6 +503,21 @@ export class AppManager {
       }
       runtime.sessions.clear();
     }
+    this.apps.clear();
+    this.hidden.clear();
+  }
+
+  /** Starts every app this identity may see; the rest are only remembered by id. */
+  private async startAll(): Promise<void> {
+    const visible: AppRegistryEntry[] = [];
+    for (const entry of this.entries) {
+      if (!this.isVisible(entry)) {
+        this.hidden.add(entry.id);
+        continue;
+      }
+      visible.push(entry);
+    }
+    await Promise.all(visible.map((entry) => this.startEntry(entry)));
   }
 
   private requireRuntime(appId: string): AppRuntime {
@@ -279,7 +526,49 @@ export class AppManager {
     return runtime;
   }
 
+  /**
+   * The only way in for callers outside this class.
+   *
+   * A hidden app is indistinguishable from a missing one on disk, so the error
+   * says which case it is without revealing the app's manifest.
+   */
+  private requireVisibleRuntime(appId: string): AppRuntime {
+    const runtime = this.apps.get(appId);
+    if (runtime) return runtime;
+    if (this.hidden.has(appId)) {
+      throw new Error(`App ${appId} is not available for the signed-in account`);
+    }
+    throw new Error(`Unknown app: ${appId}`);
+  }
+
+  /**
+   * `${APP_DATA}` for one app under the current identity.
+   *
+   * Only organization-scoped apps get the extra level: a wildcard app is the same
+   * app for every organization, so isolating its data would make a user's notes
+   * look deleted the moment they switch accounts. `dev` sources stay where they
+   * were, because a developer's local checkout has no organization.
+   */
+  private appDataDir(entry: AppRegistryEntry): string {
+    if (entry.source === "dev" || !isAppOrganizationScoped(entry.manifest.access)) {
+      return path.join(this.roots.data, entry.id);
+    }
+    return path.join(this.roots.data, organizationDataSegment(this.identity), entry.id);
+  }
+
+  private recordSessionFailure(runtime: AppRuntime, key: string, error: unknown): void {
+    const failure = runtime.sessionFailures.get(key) ?? { failures: 0, nextRetryAt: 0 };
+    failure.failures += 1;
+    failure.nextRetryAt = this.now() + Math.min(60_000, 1000 * 2 ** failure.failures);
+    runtime.sessionFailures.set(key, failure);
+    this.logger.warn(`[apps] ${runtime.entry.id} session ${key} failed to start: ${errorMessage(error)}`);
+  }
+
   private async startEntry(entry: AppRegistryEntry): Promise<void> {
+    if (!this.isVisible(entry)) {
+      this.hidden.add(entry.id);
+      return;
+    }
     const status: AppStatus = {
       id: entry.id,
       version: entry.version,
@@ -292,12 +581,13 @@ export class AppManager {
     const runtime: AppRuntime = {
       entry,
       status,
-      store: new AppViewStore(path.join(this.roots.data, entry.id)),
+      store: new AppViewStore(this.appDataDir(entry)),
       global: null,
       sessions: new Map(),
       sessionStarts: new Map(),
       sessionWorkspaces: new Map(),
       idleTimers: new Map(),
+      sessionFailures: new Map(),
       failures: 0,
       nextRetryAt: 0,
     };
@@ -326,7 +616,7 @@ export class AppManager {
 
     status.state = "starting";
     try {
-      const appDataDir = path.join(this.roots.data, entry.id);
+      const appDataDir = this.appDataDir(entry);
       await mkdir(appDataDir, { recursive: true });
       const connection = await this.connect(
         entry.id,
@@ -355,6 +645,7 @@ export class AppManager {
       capabilities: {
         openLinks: entry.manifest.capabilities.openLinks === true,
         downloads: entry.manifest.capabilities.downloads === true,
+        appMessages: entry.manifest.capabilities.appMessages,
       },
       toolTimeout: timeout,
     };

@@ -1,7 +1,7 @@
 /** Local persistence and eligibility for the GitHub star prompt. */
 
 /** MVP kill switch — set false to disable the prompt for everyone. */
-export const GITHUB_STAR_PROMPT_ENABLED = true;
+export const GITHUB_STAR_PROMPT_ENABLED = false;
 
 export const GITHUB_STAR_PROMPT_STORAGE_KEY = "memmy.githubStarPrompt.v1";
 export const GITHUB_STAR_PROMPT_MAX_SHOWS = 3;

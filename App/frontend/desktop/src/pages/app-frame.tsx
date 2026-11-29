@@ -1,5 +1,5 @@
 import { BookOpen } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   productTourIncludesLogs,
@@ -9,6 +9,7 @@ import {
 import { PRODUCT_TOUR_CHAT_CONTENT_ANCHOR, PRODUCT_TOUR_MEMORY_NAV_ANCHOR, PRODUCT_TOUR_TOOLS_NAV_ANCHOR } from "../app/product-tour-layout.js";
 import type { AppRoutePath } from "../app/routes.js";
 import { clearFocusedAgentTarget, clearProductTourStep, readDeferredGuidanceStep, readGuidanceCompleted, routeTable, writeDeferredGuidanceStep } from "../app/routes.js";
+import { clearPendingAppOpenIntent, readPendingAppOpenIntent } from "../app/pending-app-open.js";
 import { useAnalytics } from "../analytics/use-analytics.js";
 import { buildOnboardingStepCompletedEvent } from "../analytics/onboarding-analytics.js";
 import {
@@ -17,7 +18,7 @@ import {
   type SidebarIntent
 } from "../app/agent-runtime-bridge.js";
 import { useOptionalApiClients } from "../app/providers.js";
-import { MemmyAgentRequestError } from "../api/memmy-agent-client.js";
+import { MemmyAgentRequestError, sessionKeyToChatId } from "../api/memmy-agent-client.js";
 import { ConfirmDialog } from "../components/confirm-dialog.js";
 import { Tooltip } from "../components/tooltip.js";
 import type { MessageKey, MessageValues } from "../i18n/messages.js";
@@ -25,7 +26,7 @@ import { useTranslation } from "../i18n/use-translation.js";
 import { useOptionalUpdateCoordinator, type UpdateCoordinatorValue } from "../app/update-coordinator.js";
 import type { MemmyAgentProject, WebuiSessionTarget } from "../api/memmy-agent-client.js";
 import { useTaskBus } from "../lib/task-bus.js";
-import { agentActions, appActions, createAgentOperationError } from "../state/app-actions.js";
+import { agentActions, appActions, appsActions, createAgentOperationError } from "../state/app-actions.js";
 import type { AppState } from "../state/app-reducer.js";
 import { useAppState } from "../state/app-state.js";
 import { canUseCloudFeatures } from "../state/app-reducer.js";
@@ -36,8 +37,10 @@ import { maskAccountIdentifier } from "../utils/mask-account-identifier.js";
 import { isComposingKeyboardEvent } from "../utils/keyboard.js";
 import { ImChannelTitleIcon, imChannelTitleDisplay } from "../integrations/integration-meta.js";
 import { ImprovementProgramModal } from "./improvement-program-modal.js";
+import { openTaskInApp as runOpenTaskInApp, resolveTaskAppDisplayName, shouldOpenTaskInApp } from "./open-task-in-app.js";
 import { writeMemorySubPage } from "./memory-page.js";
 import { SearchPalette } from "../components/search-palette.js";
+import { AppsSidebarSection } from "./apps-sidebar-section.js";
 import { SidebarResizeHandle, useCodexResizableSidebar } from "./sidebar-resize.js";
 import {
   Archive,
@@ -62,7 +65,7 @@ import {
 } from "./memory/memory-prototype-icons.js";
 import { AppContentTopbar } from "./app-content-topbar.js";
 import { SETTINGS_NAV_ITEMS, writeSettingsMemoryBudgetFocus, type SettingsTabId } from "./settings-nav.js";
-import { ArrowDown, Check, CheckCheck, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, FolderPlus, ListFilter, MoreHorizontal, Plus, RotateCcw } from "lucide-react";
+import { AppWindow, ArrowDown, Check, CheckCheck, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, FolderPlus, ListFilter, MoreHorizontal, Plus, RotateCcw } from "lucide-react";
 
 export interface SettingsSidebarNav {
   activeTab: SettingsTabId;
@@ -271,6 +274,27 @@ export function resolveSelectedSidebarProjectId(
   return draft?.kind === "project" ? draft.projectId : null;
 }
 
+/**
+ * Resolves which sidebar task row is highlighted.
+ *
+ * On the app page the open conversation is only known by chat id, so the row of
+ * that chat keeps its highlight instead of the sidebar going blank.
+ */
+export function resolveHighlightedSessionKey(
+  agent: Pick<AppState["agent"], "tasks" | "currentSessionKey">,
+  currentPath: string,
+  appPage: Pick<NonNullable<AppState["navigation"]["appPage"]>, "chatId"> | null
+): string | null {
+  if (currentPath === "/main") return agent.currentSessionKey;
+  if (currentPath !== "/apps") return null;
+  const chatId = appPage ? appPage.chatId : null;
+  if (!chatId) return null;
+  const targetChatId = sessionKeyToChatId(chatId);
+  const task = agent.tasks.find((item) =>
+    item.chatId === targetChatId || sessionKeyToChatId(item.sessionKey) === targetChatId);
+  return task?.sessionKey ?? null;
+}
+
 export function AppFrame(props: AppFrameProps) {
   const { state, dispatch } = useAppState();
   // A cuberouter account has no memmy cloud backing, so cloud-only entries stay
@@ -282,10 +306,11 @@ export function AppFrame(props: AppFrameProps) {
   const { t } = useTranslation();
   const update = useOptionalUpdateCoordinator();
   const { track } = useAnalytics();
-  const taskStateCoordinator = useOptionalAgentRuntimeBridge()?.taskStateCoordinator
+  const agentRuntimeBridge = useOptionalAgentRuntimeBridge();
+  const taskStateCoordinator = agentRuntimeBridge?.taskStateCoordinator
     ?? standaloneRenderTaskStateCoordinator;
   const taskBus = useTaskBus();
-  const { syncAgentTaskStatuses } = taskBus;
+  const { setTasksArchived, setTasksAppIdentities, syncAgentTaskStatuses } = taskBus;
   const [searchPaletteOpen, setSearchPaletteOpen] = useState(false);
   const [taskListMenuAnchor, setTaskListMenuAnchor] = useState<SidebarMenuAnchor | null>(null);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -336,8 +361,60 @@ export function AppFrame(props: AppFrameProps) {
     }),
     [projectTree, showingArchived]
   );
-  const highlightedSessionKey = state.navigation.currentPath === "/main" ? state.agent.currentSessionKey : null;
+  const highlightedSessionKey = resolveHighlightedSessionKey(
+    state.agent,
+    state.navigation.currentPath,
+    state.navigation.appPage
+  );
   const selectedSidebarProjectId = resolveSelectedSidebarProjectId(state.agent, state.navigation.currentPath);
+
+  const openApp = useCallback((appId: string) => {
+    const connection = agentRuntimeBridge?.connection;
+    if (!connection) return;
+    const target: WebuiSessionTarget = selectedSidebarProjectId
+      ? { kind: "project", projectId: selectedSidebarProjectId }
+      : { kind: "standalone" };
+    void appsActions.openApp(connection, dispatch, { appId, target });
+  }, [agentRuntimeBridge?.connection, dispatch, selectedSidebarProjectId]);
+
+  // The app list is a function of who is signed in, so the identity travels with
+  // every load instead of being pushed once and remembered. Keyed on the account
+  // fields that move it, not on the object: the account slice is replaced often.
+  const appIdentity = useMemo(
+    () => appsActions.identityForAccount(state.account),
+    [state.account.userId, state.account.username, state.account.organizationName]
+  );
+  const appIdentityKey = useMemo(
+    () => `${appIdentity.signedIn ? "1" : "0"}|${appIdentity.organizationName ?? ""}`,
+    [appIdentity]
+  );
+  /**
+   * Identity the currently shown list was fetched for.
+   *
+   * Seeded from the first render's own identity when a list is already loaded —
+   * a remount must not leave this null, or the effect below would treat every
+   * later account change as "nothing loaded yet" and never reload.
+   */
+  const appsIdentityAtLoad = useRef<string | null>(
+    state.apps.status === "idle" ? null : appIdentityKey
+  );
+
+  useEffect(() => {
+    if (!clients?.memmyAgent || state.apps.status !== "idle") return;
+    appsIdentityAtLoad.current = appIdentityKey;
+    void appsActions.loadApps(clients.memmyAgent, dispatch, appIdentity);
+  }, [clients?.memmyAgent, dispatch, state.apps.status]);
+
+  useEffect(() => {
+    // Covers login, logout, and an organization switch, all of which reach the
+    // renderer as `accountUpdated`. Skipped before the first load: that one is
+    // the effect above, which already knows the identity.
+    if (!clients?.memmyAgent) return;
+    if (appsIdentityAtLoad.current === null) return;
+    if (appsIdentityAtLoad.current === appIdentityKey) return;
+    appsIdentityAtLoad.current = appIdentityKey;
+    void appsActions.loadApps(clients.memmyAgent, dispatch, appIdentity);
+  }, [appIdentityKey, appIdentity, clients?.memmyAgent, dispatch]);
 
   const removeProject = state.agent.projects.find((project) => project.id === removeProjectId) ?? null;
   const archiveProject = state.agent.projects.find((project) => project.id === archiveProjectId) ?? null;
@@ -391,6 +468,53 @@ export function AppFrame(props: AppFrameProps) {
       }))
     });
   }, [state.agent.goalStatesByChatId, state.agent.tasks, syncAgentTaskStatuses]);
+
+  // 归档只是侧栏的可见性开关，桌宠任务列表得跟着走，否则归档的会话会一直挂在桌宠上。
+  useEffect(() => {
+    if (state.agent.tasks.length === 0) return;
+    const archivedSessionIds: string[] = [];
+    const activeSessionIds: string[] = [];
+    for (const task of state.agent.tasks) {
+      (task.archived ? archivedSessionIds : activeSessionIds).push(task.chatId, task.sessionKey);
+    }
+    setTasksArchived(archivedSessionIds, true);
+    setTasksArchived(activeSessionIds, false);
+  }, [setTasksArchived, state.agent.tasks]);
+
+  // 桌宠只有 TaskBus 这份快照，拿不到 appId：不镜像过去，点开 app 会话就只能进通用对话。
+  useEffect(() => {
+    if (state.agent.tasks.length === 0) return;
+    setTasksAppIdentities(state.agent.tasks.map((task) => ({
+      sessionIds: [task.chatId, task.sessionKey],
+      appId: task.appId ?? null,
+      appName: task.appName ?? null
+    })));
+  }, [setTasksAppIdentities, state.agent.tasks]);
+
+  // 桌宠把「打开这条 app 会话」的要求压在这里，等连接就绪再由这里兑现。
+  const openTaskRef = useRef<(task: AgentTaskView) => Promise<void>>(async () => undefined);
+  useEffect(() => {
+    const storage = typeof window === "undefined" ? undefined : window.sessionStorage;
+    const intent = readPendingAppOpenIntent(storage);
+    if (!intent) return;
+    const connection = agentRuntimeBridge?.connection;
+    if (!connection) return;
+    clearPendingAppOpenIntent(storage);
+
+    const task = intent.chatId
+      ? state.agent.tasks.find((item) => item.chatId === intent.chatId || item.sessionKey === intent.chatId) ?? null
+      : null;
+    if (task) {
+      void openTaskRef.current(task);
+      return;
+    }
+
+    void appsActions.openApp(connection, dispatch, {
+      appId: intent.appId,
+      ...(intent.chatId ? { chatId: intent.chatId } : {}),
+      openPanel: true
+    });
+  }, [agentRuntimeBridge?.connection, dispatch, state.agent.tasks]);
 
   useEffect(() => {
     const current = new Set(state.agent.sessions.map((session) => session.key));
@@ -632,6 +756,34 @@ export function AppFrame(props: AppFrameProps) {
       })));
     }
   }
+
+  function resolveTaskAppDisplayNameForTask(task: AgentTaskView): string | null {
+    return resolveTaskAppDisplayName(state.apps.items, task);
+  }
+
+  /**
+   * One rule for every task entry point: an app chat opens inside its app, and
+   * everything else opens in chat. A failed app open falls back to chat rather
+   * than leaving the user on an app error page.
+   */
+  async function openTaskFromSidebar(task: AgentTaskView): Promise<void> {
+    const connection = agentRuntimeBridge?.connection;
+    if (!connection || !shouldOpenTaskInApp(task, state.apps)) {
+      await openAgentTask(task);
+      return;
+    }
+
+    handleFirstSidebarInteraction();
+    track({ name: "task_opened", params: { page_path: state.navigation.currentPath }, consentTier: "basic" });
+    const opened = await runOpenTaskInApp(task, { client: clients?.memmyAgent ?? null, connection, dispatch });
+    if (opened) return;
+
+    // The failed open left an error page behind; the chat view must not inherit it.
+    dispatch(appActions.clearAppPage());
+    await openAgentTask(task);
+  }
+  // The pending-intent effect lives above this declaration and only fires after mount.
+  openTaskRef.current = openTaskFromSidebar;
 
   async function saveSidebarStateForTask(task: AgentTaskView, patch: SidebarTaskPatch) {
     await enqueueSidebarIntent({
@@ -1151,6 +1303,19 @@ export function AppFrame(props: AppFrameProps) {
         )}
 
         {props.settingsNav ? null : (
+          <AppsSidebarSection
+            apps={state.apps.items}
+            activeAppId={state.navigation.currentPath === "/apps" ? state.navigation.appPage?.appId ?? null : null}
+            loading={state.apps.status === "loading"}
+            error={state.apps.status === "error" ? state.apps.error : null}
+            onOpen={openApp}
+            onRetry={() => {
+              if (clients?.memmyAgent) void appsActions.loadApps(clients.memmyAgent, dispatch, appIdentity);
+            }}
+          />
+        )}
+
+        {props.settingsNav ? null : (
         <div ref={taskScrollRef} className={`app-frame-task-scroll flex-1 overflow-y-auto${taskScrollFade ? " app-frame-task-scroll--faded" : ""}`}>
           <div className="app-frame-task-list">
             <div className="app-frame-task-list-header">
@@ -1223,7 +1388,7 @@ export function AppFrame(props: AppFrameProps) {
                 projectRegistryState={state.agent.projectRegistryState}
                 onToggleGroup={toggleSidebarGroup}
                 onToggleProject={toggleSidebarGroup}
-                onOpenTask={openAgentTask}
+                onOpenTask={openTaskFromSidebar}
                 onRenameTask={beginTaskRename}
                 renamingSessionKey={inlineRename?.sessionKey ?? null}
                 renameDraft={inlineRenameDraft}
@@ -1240,6 +1405,8 @@ export function AppFrame(props: AppFrameProps) {
                 onDeleteArchivedTask={requestDeleteArchivedTask}
                 onProjectContextMenu={openProjectMenu}
                 onNewProjectTask={(projectId) => openNewAgent({ kind: "project", projectId })}
+                resolveAppDisplayName={resolveTaskAppDisplayNameForTask}
+                onOpenInChat={openAgentTask}
               />
             ) : null}
 
@@ -1259,7 +1426,7 @@ export function AppFrame(props: AppFrameProps) {
                 : t("appFrame.project.empty")}
               onToggleGroup={toggleSidebarGroup}
               onToggleProject={toggleSidebarGroup}
-              onOpenTask={openAgentTask}
+              onOpenTask={openTaskFromSidebar}
               onRenameTask={beginTaskRename}
               renamingSessionKey={inlineRename?.sessionKey ?? null}
               renameDraft={inlineRenameDraft}
@@ -1276,6 +1443,8 @@ export function AppFrame(props: AppFrameProps) {
               onDeleteArchivedTask={requestDeleteArchivedTask}
               onProjectContextMenu={openProjectMenu}
               onNewProjectTask={(projectId) => openNewAgent({ kind: "project", projectId })}
+              resolveAppDisplayName={resolveTaskAppDisplayNameForTask}
+              onOpenInChat={openAgentTask}
               headerLeadingAction={(
                 <div className="relative flex items-center">
                   <button
@@ -1323,7 +1492,7 @@ export function AppFrame(props: AppFrameProps) {
                 : t(showingArchived ? "appFrame.taskList.emptyArchived" as MessageKey : "appFrame.taskList.empty")}
               onToggleGroup={toggleSidebarGroup}
               onToggleProject={toggleSidebarGroup}
-              onOpenTask={openAgentTask}
+              onOpenTask={openTaskFromSidebar}
               onRenameTask={beginTaskRename}
               renamingSessionKey={inlineRename?.sessionKey ?? null}
               renameDraft={inlineRenameDraft}
@@ -1340,6 +1509,8 @@ export function AppFrame(props: AppFrameProps) {
               onDeleteArchivedTask={requestDeleteArchivedTask}
               onProjectContextMenu={openProjectMenu}
               onNewProjectTask={(projectId) => openNewAgent({ kind: "project", projectId })}
+              resolveAppDisplayName={resolveTaskAppDisplayNameForTask}
+              onOpenInChat={openAgentTask}
               headerAction={(
                 <div className="app-frame-task-section-header__actions-inner">
                   <button
@@ -1613,7 +1784,7 @@ export function AppFrame(props: AppFrameProps) {
         onSelectTask={(task) => {
           setSearchPaletteOpen(false);
           expandTaskAncestors(task);
-          void openAgentTask(task);
+          void openTaskFromSidebar(task);
         }}
       />
     </div>
@@ -1925,6 +2096,8 @@ function ProjectTreeSection(props: {
   onDeleteArchivedTask: (task: AgentTaskView) => void;
   onProjectContextMenu: (event: MouseEvent, projectId: string) => void;
   onNewProjectTask: (projectId: string) => void;
+  resolveAppDisplayName?: (task: AgentTaskView) => string | null;
+  onOpenInChat?: (task: AgentTaskView) => void;
 }) {
   const { t } = useTranslation();
   const [expandedProjectTaskIds, setExpandedProjectTaskIds] = useState<Record<string, boolean>>({});
@@ -1952,6 +2125,8 @@ function ProjectTreeSection(props: {
       onCancelArchive={props.onCancelArchiveConfirm}
       onUnarchive={() => props.onUnarchiveTask(task)}
       onDeleteArchived={() => props.onDeleteArchivedTask(task)}
+      appDisplayName={props.resolveAppDisplayName?.(task) ?? null}
+      onOpenInChat={props.onOpenInChat ? () => props.onOpenInChat?.(task) : undefined}
     />
   );
 
@@ -2321,6 +2496,9 @@ export function TaskRow(props: {
   onCancelArchive?: () => void;
   onUnarchive: () => void;
   onDeleteArchived: () => void;
+  appDisplayName?: string | null;
+  /** App chats open in their app by default; this is the escape hatch to the wide chat view. */
+  onOpenInChat?: () => void;
 }) {
   const { t } = useTranslation();
   const [isTaskRowHovered, setIsTaskRowHovered] = useState(false);
@@ -2382,20 +2560,24 @@ export function TaskRow(props: {
           }}
           className="app-frame-task-row__main"
         >
-          {archived ? (
-            <span className="app-frame-task-row__title-row">
+          <span className="app-frame-task-row__title-row">
+            {archived ? (
               <Archive size={14} className="app-frame-task-row__archive-icon" aria-hidden="true" />
-              {imTitleDisplay ? <ImChannelTitleIcon slug={imTitleDisplay.slug} name={imTitleDisplay.channelName} /> : null}
-              <SidebarMarqueeText text={imTitleDisplay?.title ?? props.task.title} className="app-frame-task-title" />
-            </span>
-          ) : imTitleDisplay ? (
-            <span className="app-frame-task-row__title-row">
+            ) : null}
+            {imTitleDisplay ? (
               <ImChannelTitleIcon slug={imTitleDisplay.slug} name={imTitleDisplay.channelName} />
-              <SidebarMarqueeText text={imTitleDisplay.title} className="app-frame-task-title" />
-            </span>
-          ) : (
-            <SidebarMarqueeText text={props.task.title} className="app-frame-task-title" />
-          )}
+            ) : null}
+            {props.task.appId && props.appDisplayName ? (
+              <span className="app-frame-task-app-badge" title={props.appDisplayName} data-app-id={props.task.appId}>
+                <AppWindow size={12} aria-hidden="true" />
+                <span className="truncate">{props.appDisplayName}</span>
+              </span>
+            ) : null}
+            <SidebarMarqueeText
+              text={imTitleDisplay?.title ?? props.task.title}
+              className="app-frame-task-title"
+            />
+          </span>
           {props.showPreview && props.task.preview ? (
             <span className="app-frame-task-preview truncate">{props.task.preview}</span>
           ) : null}
@@ -2429,6 +2611,11 @@ export function TaskRow(props: {
           />
         ) : showHoverActions ? (
           <>
+            {props.task.appId && props.onOpenInChat ? (
+              <TaskIconButton label={t("appFrame.task.openInChat")} tooltip onClick={props.onOpenInChat}>
+                <MessageSquarePlus size={14} />
+              </TaskIconButton>
+            ) : null}
             <TaskIconButton label={props.task.pinned ? t("appFrame.task.unpin") : t("appFrame.task.pin")} active={props.task.pinned} onClick={props.onPin}>
               <Pin size={14} />
             </TaskIconButton>

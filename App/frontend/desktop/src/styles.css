@@ -1530,7 +1530,7 @@ body:has(.memory-drawer) .window-drag-region {
 
 /* Keep the home toolbar below Windows native controls; fullscreen has no overlay. */
 body.cuby-platform-windows:not(.cuby-window-fullscreen) .app-frame-main--windows-titlebar-safe {
-  --app-frame-topbar-offset: var(--codex-toolbar-height);
+  --app-frame-topbar-offset: var(--cuby-window-chrome-height);
 }
 
 .app-frame-main--windows-titlebar-safe .app-frame-content-topbar {
@@ -3361,14 +3361,47 @@ body.cuby-platform-windows:not(.cuby-window-fullscreen) .app-frame-main--windows
   background: var(--codex-scrollbar-thumb);
 }
 
+.cuby-app-chat-panel__scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--codex-scrollbar-thumb) transparent;
+  scrollbar-gutter: stable;
+}
+
+.cuby-app-chat-panel__scroll::-webkit-scrollbar {
+  display: block;
+  width: var(--codex-scrollbar-size, 8px);
+}
+
+.cuby-app-chat-panel__scroll::-webkit-scrollbar-thumb {
+  background: var(--codex-scrollbar-thumb);
+  border-radius: 999px;
+}
+
+/* App pages paint their own full-page UI right up to the window edge, while the
+   host keeps the top strip of the window for itself: the Windows caption buttons,
+   the macOS traffic lights, and the drag region. `body.cuby-window-chrome` is
+   seeded from the platform before first paint and refined by the height the shell
+   reports (cleared in fullscreen and for frameless windows), so one rule covers
+   both platforms. */
+body.cuby-window-chrome .cuby-app-page__main {
+  padding-top: var(--cuby-window-chrome-height);
+}
+
+body.cuby-window-chrome .cuby-app-page__reload {
+  top: calc(var(--cuby-window-chrome-height) + 12px);
+}
+
+body.cuby-window-chrome .cuby-app-chat-panel {
+  padding-top: var(--cuby-window-chrome-height);
+}
+
 .agent-message-content__pre {
   margin: 0;
   padding: 8px 12px;
   color: color-mix(in srgb, var(--color-text-ink) 75%, transparent);
   font-family: var(--font-mono);
   font-size: 12px;
-  line-height: 1.625;
-}
+  line-height: 1.625;}
 
 .agent-message-content__pre code {
   font-size: inherit;
@@ -3847,8 +3880,8 @@ code {
   margin-bottom: 20px;
 }
 
-body.cuby-platform-windows .memory-panel__header {
-  padding-top: var(--codex-toolbar-height);
+body.cuby-window-chrome .memory-panel__header {
+  padding-top: var(--cuby-window-chrome-height);
 }
 
 .memory-panel__header--single-line {
@@ -5031,8 +5064,8 @@ body.cuby-platform-windows .memory-panel__header {
   -webkit-app-region: no-drag;
 }
 
-body.cuby-platform-windows .memory-drawer {
-  padding-top: var(--codex-toolbar-height);
+body.cuby-window-chrome .memory-drawer {
+  padding-top: var(--cuby-window-chrome-height);
 }
 
 .memory-drawer,
@@ -6966,8 +6999,8 @@ input[type="checkbox"].check-sky:checked::after {
   pointer-events: none;
 }
 
-body.cuby-platform-windows:not(.cuby-window-fullscreen) .cuby-notification-stack {
-  top: calc(var(--codex-toolbar-height) * 2);
+body.cuby-window-chrome .cuby-notification-stack {
+  top: calc(var(--cuby-window-chrome-height) + var(--codex-toolbar-height));
 }
 
 .cuby-notification {
@@ -10567,6 +10600,26 @@ body.cuby-platform-windows:not(.cuby-window-fullscreen) .cuby-notification-stack
   flex: 1;
   align-items: center;
   gap: 6px;
+}
+
+.app-frame-task-app-badge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  max-width: 8rem;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--color-canvas-oat);
+  color: color-mix(in srgb, var(--color-text-ink) 55%, transparent);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.app-frame-task-app-badge > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .app-frame-task-row__archive-icon {

@@ -26,6 +26,7 @@ import {
   resolvePetAgentErrorMessage,
   resolvePetAgentEventAction,
   resolvePetFullRoute,
+  isSamePetSession,
   resolvePetMainRouteSessionId,
   resolvePetMainRouteTarget,
   selectMiniTaskListItems,
@@ -137,6 +138,54 @@ describe("PetPage helpers", () => {
     const older = task({ id: "done-2", sessionId: "session-older", status: "done", finishedAt: 900 });
 
     expect(resolvePetMainRouteTarget({ pendingNewSession: true, focusedTask: focused, lastFinishedTask: older, now: 1_000 + 4 * 60_000 })).toEqual({ route: "/main", agentChatId: "session-visible" });
+  });
+
+  it("session id 比较忽略 websocket 前缀，归档标记才认得出同一会话", () => {
+    expect(isSamePetSession("websocket:chat-1", "chat-1")).toBe(true);
+    expect(isSamePetSession("chat-1", "websocket:chat-1")).toBe(true);
+    expect(isSamePetSession("websocket:chat-1", "websocket:chat-1")).toBe(true);
+    expect(isSamePetSession("chat-1", "chat-2")).toBe(false);
+  });
+
+  it("归档的会话不会被桌宠带回完整模式，候选逐级回落到可用会话", () => {
+    const archived = task({ id: "done-archived", sessionId: "session-archived", status: "done", finishedAt: 2_000, archived: true });
+    const visible = task({ id: "done-visible", sessionId: "session-visible", status: "done", finishedAt: 1_000 });
+    const isSessionOpenable = (sessionId: string) => sessionId !== "session-archived";
+
+    expect(resolvePetMainRouteSessionId({
+      explicitSessionId: "session-archived",
+      pendingNewSession: false,
+      focusedTask: null,
+      lastFinishedTask: visible,
+      isSessionOpenable
+    })).toBe("session-visible");
+    expect(resolvePetMainRouteSessionId({
+      pendingNewSession: false,
+      focusedTask: null,
+      lastFinishedTask: visible,
+      rememberedSessionId: "session-archived",
+      isSessionOpenable
+    })).toBe("session-visible");
+    expect(resolvePetMainRouteSessionId({
+      pendingNewSession: false,
+      focusedTask: archived,
+      lastFinishedTask: visible,
+      isSessionOpenable
+    })).toBe("session-visible");
+    expect(resolvePetMainRouteSessionId({
+      explicitSessionId: "session-archived",
+      pendingNewSession: false,
+      focusedTask: null,
+      lastFinishedTask: archived,
+      isSessionOpenable
+    })).toBeUndefined();
+    // 没有过滤函数时保持旧行为，未知会话照旧可用
+    expect(resolvePetMainRouteSessionId({
+      explicitSessionId: "session-archived",
+      pendingNewSession: false,
+      focusedTask: null,
+      lastFinishedTask: visible
+    })).toBe("session-archived");
   });
 
   it("未登录时桌宠展开完整模式回到登录入口而不是主界面", () => {
@@ -367,6 +416,16 @@ describe("PetPage helpers", () => {
       offset: { x: 104, y: 24 },
       windowLayout: { width: 248, height: 168, mascotOffsetX: 104, mascotOffsetY: 24 }
     });
+  });
+
+  it("mini 任务列表跳过完整模式已归档的会话，角标与运行计数都不再包含它们", () => {
+    const items = selectMiniTaskListItems([
+      task({ id: "archived-done", sessionId: "session-archived", title: "已归档完成任务", status: "done", startedAt: 9_000, updatedAt: 9_000, finishedAt: 9_100, archived: true }),
+      task({ id: "archived-running", sessionId: "session-archived-running", title: "已归档运行任务", status: "processing", startedAt: 9_500, updatedAt: 9_600, archived: true }),
+      task({ id: "active-done", sessionId: "session-active", title: "可见完成任务", status: "done", startedAt: 8_000, updatedAt: 8_000, finishedAt: 8_100 })
+    ]);
+
+    expect(items.map((item) => item.sessionId)).toEqual(["session-active"]);
   });
 
   it("mini 任务列表按 session 展示 processing 加最近少量完成任务，按最近活动倒序且最多 6 条", () => {
@@ -765,7 +824,24 @@ describe("PetPageView SSR", () => {
     expect(source).toContain("window.memmy.setPetWindow(false, target)");
     expect(source).toContain("rememberFocusSession(target.agentChatId);");
     expect(source).toContain("onExpand={() => navigateToMain(focusedTask.sessionId)}");
-    expect(source).toContain("onNavigate(mainRoute)");
+    expect(source).toContain("onNavigate(route)");
+  });
+
+  it("返回完整模式前先剔除已归档会话，避免带着归档对话进 app", () => {
+    const source = readFileSync(petPageSourcePath, "utf8");
+
+    expect(source).toContain("const isSessionOpenable = useCallback<PetSessionOpenable>(");
+    expect(source).toContain("isSamePetSession(task.sessionId, sessionId) && task.archived === true");
+    expect(source).toContain("mainRoute === \"/main\" && sessionIdOverride && isSessionOpenable(sessionIdOverride)");
+    expect(source).toContain("if (explicitSessionId && !isSessionOpenable(explicitSessionId)) {");
+  });
+
+  it("app 会话的桌宠任务直接进它的 app，并带着会话 id", () => {
+    const source = readFileSync(petPageSourcePath, "utf8");
+
+    expect(source).toContain("const appTask = agentChatId ? tasks.find((task) => isSamePetSession(task.sessionId, agentChatId)) ?? null : null;");
+    expect(source).toContain('const route: AppRoutePath = appId ? "/apps" : mainRoute;');
+    expect(source).toContain("...(appId ? { appId } : {})");
   });
 
   it("双击桌宠和右键返回完整模式复用最近可展开 session，避免落到 New Agent", () => {
@@ -773,8 +849,8 @@ describe("PetPageView SSR", () => {
 
     expect(source).toContain("lastMainRouteSessionIdRef.current = focusedTask.sessionId;");
     expect(source).toContain("const selectedSessionId = explicitSessionId ?? resolveFocusedTaskRouteChatId(focusedTask);");
-    expect(source).toContain("if (input.rememberedSessionId) {");
-    expect(source.indexOf("if (input.rememberedSessionId) {")).toBeLessThan(source.indexOf("const focusedSessionId = resolveFocusedTaskRouteChatId(input.focusedTask);"));
+    expect(source).toContain("const rememberedSessionId = openable(input.rememberedSessionId);");
+    expect(source.indexOf("const rememberedSessionId = openable(input.rememberedSessionId);")).toBeLessThan(source.indexOf("const focusedSessionId = openable(resolveFocusedTaskRouteChatId(input.focusedTask));"));
     expect(source).not.toContain("resolvePetMainRouteSessionId({ explicitSessionId, pendingNewSession, focusedTask, lastFinishedTask });");
     expect(source).toContain("navigateToMain(contextMenu.sessionId ?? undefined)");
     expect(source).toContain('event.currentTarget.closest<HTMLElement>("[data-pet-root]")');
@@ -924,6 +1000,8 @@ function createBus(overrides: Partial<TaskBusValue> = {}): TaskBusValue {
     dismissTask: () => undefined,
     markTaskRead: () => undefined,
     removeTasksBySessionIds: () => undefined,
+    setTasksArchived: () => undefined,
+    setTasksAppIdentities: () => undefined,
     syncAgentConversation: () => undefined,
     syncAgentTaskStatuses: () => undefined,
     ...overrides

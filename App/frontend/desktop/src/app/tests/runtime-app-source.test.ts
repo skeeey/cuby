@@ -34,6 +34,17 @@ describe("RuntimeApp bootstrap loading", () => {
     expect(source).not.toContain("window.location.href =");
   });
 
+  it("hands an app route target to the app frame instead of opening it here", () => {
+    const dispatch = vi.fn();
+    const source = readFileSync(resolve(__dirname, "../..", "app.tsx"), "utf8");
+
+    applyMainWindowRouteTarget({ route: "/apps", appId: "example-notes", agentChatId: "chat-1" }, dispatch, null);
+
+    expect(dispatch).toHaveBeenCalledWith({ type: "navigation/changed", path: "/apps" });
+    expect(source).toContain("writePendingAppOpenIntent(");
+    expect(source).toContain('if (target.route === "/apps" && target.appId)');
+  });
+
   it("localizes Agent scan errors with the current App language", () => {
     const source = readFileSync(resolve(__dirname, "../..", "app.tsx"), "utf8");
 

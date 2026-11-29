@@ -62,8 +62,8 @@ interface MemmyPreloadApi {
   onRouteTargetRequest(callback: (target: { route?: string; hash?: string; agentChatId?: string }) => void): () => void;
   setMenuBarIcon(enabled: boolean): Promise<DesktopMenuBarIconResult>;
   onMainWindowActionRequest(callback: (request: MainWindowActionRequest) => void): () => void;
-  getMainWindowFullScreen(): Promise<{ isFullScreen: boolean }>;
-  onMainWindowFullScreenChanged(callback: (state: { isFullScreen: boolean }) => void): () => void;
+  getMainWindowFullScreen(): Promise<{ isFullScreen: boolean; windowChromeHeight: number }>;
+  onMainWindowFullScreenChanged(callback: (state: { isFullScreen: boolean; windowChromeHeight: number }) => void): () => void;
   completeMainWindowAction(response: { id: string; resolution: "close" | "hide" | "minimize" | "pet" | "quit" }): Promise<void>;
   movePetWindow(pointer: { clientX: number; clientY: number }): void;
   startPetWindowDrag(pointer: { clientX: number; clientY: number }): void;
@@ -276,12 +276,12 @@ const memmyPreloadApi: MemmyPreloadApi = {
     return mainWindowActionRequestBuffer.subscribe(callback);
   },
 
-  async getMainWindowFullScreen(): Promise<{ isFullScreen: boolean }> {
+  async getMainWindowFullScreen(): Promise<{ isFullScreen: boolean; windowChromeHeight: number }> {
     return ipcRenderer.invoke("memmy:get-main-window-fullscreen");
   },
 
-  onMainWindowFullScreenChanged(callback: (state: { isFullScreen: boolean }) => void): () => void {
-    const listener = (_event: IpcRendererEvent, state: { isFullScreen: boolean }) => {
+  onMainWindowFullScreenChanged(callback: (state: { isFullScreen: boolean; windowChromeHeight: number }) => void): () => void {
+    const listener = (_event: IpcRendererEvent, state: { isFullScreen: boolean; windowChromeHeight: number }) => {
       callback(state);
     };
     ipcRenderer.on("memmy:main-window-fullscreen-changed", listener);
