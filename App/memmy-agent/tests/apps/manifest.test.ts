@@ -35,6 +35,27 @@ describe("parseAppManifest", () => {
     expect(parsed.server.scope).toBe("session");
   });
 
+  it("accepts chat copy for the panel's empty state", () => {
+    const parsed = parseAppManifest({
+      ...valid,
+      chat: { intro: "Ask me about your notes.", starters: ["Summarize these notes"] },
+    });
+    expect(parsed.chat?.intro).toBe("Ask me about your notes.");
+    expect(parsed.chat?.starters).toEqual(["Summarize these notes"]);
+  });
+
+  it("rejects chat copy that would not fit the panel", () => {
+    expect(() => parseAppManifest({ ...valid, chat: { intro: "x".repeat(201) } }))
+      .toThrow(AppManifestError);
+    expect(() => parseAppManifest({ ...valid, chat: { starters: ["a", "b", "c", "d", "e"] } }))
+      .toThrow(AppManifestError);
+    expect(() => parseAppManifest({ ...valid, chat: { starters: ["x".repeat(81)] } }))
+      .toThrow(AppManifestError);
+    // Unknown keys stay loud: this object is read by the panel, not by the model.
+    expect(() => parseAppManifest({ ...valid, chat: { prompt: "hi" } }))
+      .toThrow(AppManifestError);
+  });
+
   it("rejects an unknown placeholder", () => {
     expect(() => parseAppManifest({
       ...valid,

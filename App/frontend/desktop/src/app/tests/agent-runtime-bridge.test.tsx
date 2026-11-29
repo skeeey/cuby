@@ -105,7 +105,7 @@ describe("AgentRuntimeBridge", () => {
     expect(connectionEffect).toContain("scheduleRetry();");
     expect(connectionEffect).toContain("registerConnectionHandlers(nextConnection);");
     expect(connectionEffect).toContain("connectAttemptRef.current = 0;");
-    expect(connectionEffect).toContain("[cleanupConnection, clearConnectRetryTimer, clients?.memmyAgent, dispatch, enabled, refreshModelCatalog, registerConnectionHandlers]");
+    expect(connectionEffect).toContain("[cleanupConnection, clearConnectRetryTimer, clients?.memmyAgent, dispatch, dispatchAgentEvent, enabled, refreshModelCatalog, registerConnectionHandlers]");
   });
 
   it("subscribes the current chat and routes non-current lifecycle events without duplicate dispatch", () => {
@@ -114,12 +114,23 @@ describe("AgentRuntimeBridge", () => {
     const lifecycleBlock = source.slice(source.indexOf("nextConnection.onRunLifecycle"), source.indexOf("useEffect(() => {\n    const chatId = state.agent.currentChatId;"));
 
     expect(subscribeBlock).toContain("nextConnection.onChat(chatId, (event) => {");
-    expect(subscribeBlock).toContain("dispatch(agentActions.wsEventReceived(event));");
+    expect(subscribeBlock).toContain("dispatchAgentEvent(event, chatId);");
     expect(lifecycleBlock).toContain("if (chatId === subscribedChatRef.current)");
     expect(lifecycleBlock).toContain("return;");
-    expect(lifecycleBlock).toContain("dispatch(agentActions.wsEventReceived(event));");
+    expect(lifecycleBlock).toContain("dispatchAgentEvent(event);");
     expect(source).toContain("event.chat_id !== subscribedChatRef.current");
     expect(source).not.toContain("nextConnection.onRuntimeModelUpdate");
+  });
+
+  it("delivers app tool results to a live app page before the reducer sees them", () => {
+    const source = readBridgeSource();
+    const dispatchBlock = source.slice(
+      source.indexOf("const dispatchAgentEvent"),
+      source.indexOf("const subscribeAgentChat")
+    );
+
+    expect(dispatchBlock).toContain("routeLiveAppToolResult(event, chatId ?? subscribedChatRef.current);");
+    expect(dispatchBlock).toContain("dispatch(agentActions.wsEventReceived(event));");
   });
 
   it("refreshes the chat catalog and settings model config from the same config change event", () => {

@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RotateCw } from "lucide-react";
 import { MemmyAgentMessageRejectedError, type WebuiSessionTarget } from "../api/memmy-agent-client.js";
-import { useOptionalAgentRuntimeBridge } from "../app/agent-runtime-bridge.js";
+import {
+  hydrateAgentThreadInBackground,
+  useOptionalAgentRuntimeBridge
+} from "../app/agent-runtime-bridge.js";
 import {
   clearStoredAppPageTarget,
   readStoredAppPageTarget,
+  writeStoredAppChatId,
   writeStoredAppPageTarget
 } from "../app/app-page-storage.js";
 import { createAppBridgeTransport } from "../app/app-view-client.js";
 import { AppViewHost } from "../app/app-view-host.js";
+import { useOptionalApiClients } from "../app/providers.js";
 import { useTranslation } from "../i18n/use-translation.js";
 import { agentActions, appActions, appsActions } from "../state/app-actions.js";
 import type { AppPageError, AppPageTarget } from "../state/apps-slice.js";
 import { useAppState } from "../state/app-state.js";
-import { AppChatPanel } from "./app-chat-panel.js";
-import { openPanelChat, sendPanelUserMessage } from "./app-page-chat.js";
+import { AppChatPanel, type AppChatPanelSendOptions } from "./app-chat-panel.js";
+import { openPanelChat, resumablePanelChat, sendPanelUserMessage } from "./app-page-chat.js";
 import { SidebarResizeHandle, useResizableSidebar } from "./sidebar-resize.js";
 import { AppFrame } from "./app-frame.js";
 
@@ -76,6 +81,18 @@ export function AppPage() {
   const [pendingAppMessage, setPendingAppMessage] = useState<string | null>(null);
   const panelChatNeedsTargetRef = useRef(false);
   const panelChatModelPresetRef = useRef<string | null>(null);
+  // What the app says the user is looking at right now (`ui/update-model-context`).
+  const modelContextRef = useRef<Record<string, unknown> | null>(null);
+  // One-shot context attached to a `ui/open-chat` / `ui/message` request.
+  const pendingAppContextRef = useRef<Record<string, unknown> | null>(null);
+  // Opening the panel can ask for a chat more than once (its ensure effect
+  // re-runs whenever this component's callbacks change, and a pending app
+  // message may ask too). The socket allows one `new_chat` at a time and
+  // rejects the second with "already in flight", so callers share one promise.
+  const panelChatInFlightRef = useRef<Promise<string> | null>(null);
+  // Bumped whenever the open view changes, so a chat created for the previous
+  // view is not written into the panel that replaced it.
+  const panelChatEpochRef = useRef(0);
   const panelResize = useResizableSidebar({
     storageKey: "memmy.appChatPanel.width",
     defaultWidth: 420,
@@ -84,6 +101,7 @@ export function AppPage() {
     invert: true
   });
   const connection = bridge?.connection ?? null;
+  const agentClient = useOptionalApiClients().clients?.memmyAgent ?? null;
   const storage = typeof window === "undefined" ? undefined : window.sessionStorage;
   const client = useMemo(
     () => (target && connection ? createAppBridgeTransport(connection, target.bridgeChatId) : null),
@@ -96,6 +114,13 @@ export function AppPage() {
     setPendingAppMessage(null);
     panelChatNeedsTargetRef.current = false;
     panelChatModelPresetRef.current = null;
+    // A new view has a different snapshot; keeping the old one would describe a
+    // screen the app no longer shows.
+    modelContextRef.current = null;
+    pendingAppContextRef.current = null;
+    // A chat being created for the previous view must not land in this one.
+    panelChatEpochRef.current += 1;
+    panelChatInFlightRef.current = null;
     if (target?.openPanel) dispatch(appActions.consumeAppPageOpenPanel());
     // Only a new view resets the panel; consuming the intent must not re-run this.
   }, [target?.view.viewId]);
@@ -152,30 +177,102 @@ export function AppPage() {
 
   const resolvePanelChat = useCallback(async (): Promise<string> => {
     if (panelChatId) return panelChatId;
+    if (panelChatInFlightRef.current) return panelChatInFlightRef.current;
     if (!target) throw new Error("No app selected");
     if (!connection) throw new Error("Agent gateway is not ready");
-    const result = await openPanelChat({
-      target,
-      connection,
-      ensureChatSubscription: (chatId) => bridge?.ensureChatSubscription(chatId),
-      onNewChat: (chatId) => dispatch(agentActions.newChatCreated(chatId))
-    });
-    panelChatNeedsTargetRef.current = result.isNewChat;
-    panelChatModelPresetRef.current = result.modelPreset ?? null;
-    setPanelChatId(result.chatId);
-    return result.chatId;
-  }, [panelChatId, target, connection, bridge, dispatch]);
+    // A page opened from a chat keeps that chat. Only the sidebar entry has no
+    // chat of its own, so only it falls back to the remembered one.
+    const resume = target.origin === "entry"
+      ? resumablePanelChat({ appId: target.appId, storage, tasks: state.agent.tasks })
+      : null;
+    const task = (async (): Promise<string> => {
+      const epoch = panelChatEpochRef.current;
+      const result = await openPanelChat({
+        target,
+        connection,
+        ensureChatSubscription: (chatId) => bridge?.ensureChatSubscription(chatId),
+        onNewChat: (chatId) => dispatch(agentActions.newChatCreated(chatId)),
+        resumeChatId: resume?.chatId ?? null
+      });
+      if (panelChatEpochRef.current !== epoch) {
+        // The user left this view while the chat was being created; attaching it
+        // to the panel that replaced it would show the wrong conversation.
+        return result.chatId;
+      }
+      panelChatNeedsTargetRef.current = result.isNewChat;
+      panelChatModelPresetRef.current = result.modelPreset ?? null;
+      if (!result.isNewChat && agentClient) {
+        // The panel reads a chat it is not currently focused on from
+        // `messagesByChatId`, so a resumed chat has to be hydrated explicitly.
+        hydrateAgentThreadInBackground(
+          agentClient,
+          dispatch,
+          result.chatId,
+          resume?.sessionKey ?? undefined
+        );
+      }
+      if (target.origin === "entry") {
+        writeStoredAppChatId(storage, target.appId, result.chatId);
+      }
+      setPanelChatId(result.chatId);
+      return result.chatId;
+    })();
+    panelChatInFlightRef.current = task;
+    try {
+      return await task;
+    } finally {
+      if (panelChatInFlightRef.current === task) panelChatInFlightRef.current = null;
+    }
+  }, [
+    panelChatId,
+    target,
+    connection,
+    bridge,
+    dispatch,
+    storage,
+    state.agent.tasks,
+    agentClient
+  ]);
 
-  const openChat = useCallback(async (input: { message?: string }): Promise<void> => {
+  const openChat = useCallback(async (input: {
+    message?: string;
+    context?: Record<string, unknown>;
+  }): Promise<void> => {
+    if (input.context) pendingAppContextRef.current = input.context;
     if (input.message) setPendingAppMessage(input.message);
     setPanelOpen(true);
   }, []);
 
   const consumePendingAppMessage = useCallback(() => setPendingAppMessage(null), []);
 
+  const rememberModelContext = useCallback((context: Record<string, unknown>): void => {
+    modelContextRef.current = context;
+  }, []);
+
+  /**
+   * The provenance every panel message carries: which app, which view, and what
+   * the user is looking at. Without the snapshot the model has to guess what
+   * "the third note" means from the transcript alone.
+   */
+  const appContextForMessage = useCallback((): {
+    appId: string;
+    name: string;
+    viewId: string;
+    view?: Record<string, unknown>;
+  } | undefined => {
+    if (!target) return undefined;
+    const view = pendingAppContextRef.current ?? modelContextRef.current;
+    return {
+      appId: target.appId,
+      name: target.view.title || target.appId,
+      viewId: target.view.viewId,
+      ...(view ? { view } : {})
+    };
+  }, [target]);
+
   const sendAppMessage = useCallback(async (chatId: string, content: string): Promise<void> => {
     if (!connection || !target) throw new Error("App host is unavailable");
-    const appContext = { appId: target.appId, name: target.view.title || target.appId };
+    const appContext = appContextForMessage();
     const sendTarget = panelChatNeedsTargetRef.current;
     const targetValue: WebuiSessionTarget | undefined = sendTarget
       ? target.target ?? { kind: "standalone" }
@@ -225,6 +322,10 @@ export function AppPage() {
     }
     panelChatNeedsTargetRef.current = false;
     panelChatModelPresetRef.current = null;
+    // Borrowing a chat to look at a card does not make it the app's chat;
+    // actually talking in the panel does.
+    pendingAppContextRef.current = null;
+    writeStoredAppChatId(storage, target.appId, chatId);
     dispatch(agentActions.userMessageQueued({
       chatId,
       content,
@@ -234,16 +335,23 @@ export function AppPage() {
       appControlled: true,
       ...(targetValue ? { target: targetValue } : {})
     }));
-  }, [connection, target, dispatch]);
+  }, [connection, target, dispatch, storage, appContextForMessage]);
 
-  const sendUserMessage = useCallback(async (chatId: string, content: string): Promise<void> => {
+  const sendUserMessage = useCallback(async (
+    chatId: string,
+    content: string,
+    options?: AppChatPanelSendOptions
+  ): Promise<void> => {
     if (!connection) throw new Error("Agent gateway is not ready");
-    const appContext = target ? { appId: target.appId, name: target.view.title || target.appId } : undefined;
+    const appContext = appContextForMessage();
     let sendTarget = panelChatNeedsTargetRef.current;
     const targetValue: WebuiSessionTarget | undefined = sendTarget
       ? target?.target ?? { kind: "standalone" }
       : undefined;
-    const modelPreset = sendTarget ? panelChatModelPresetRef.current : null;
+    // An explicit pick from the panel's model selector outranks the preset the
+    // chat was created with, which only matters for a brand-new session.
+    const modelPreset = options?.modelPreset ?? (sendTarget ? panelChatModelPresetRef.current : null);
+    const media = options?.media ?? [];
     let clientRequestId: string;
     try {
       ({ clientRequestId } = await sendPanelUserMessage({
@@ -253,6 +361,8 @@ export function AppPage() {
         ...(targetValue ? { target: targetValue } : {}),
         sendTarget,
         modelPreset,
+        ...(media.length ? { media } : {}),
+        ...(options?.clientRequestId ? { clientRequestId: options.clientRequestId } : {}),
         ...(appContext ? { appContext } : {})
       }));
     } catch (error) {
@@ -270,6 +380,9 @@ export function AppPage() {
             chatId,
             content,
             sendTarget: false,
+            modelPreset,
+            ...(media.length ? { media } : {}),
+            ...(options?.clientRequestId ? { clientRequestId: options.clientRequestId } : {}),
             ...(appContext ? { appContext } : {})
           }));
           sendTarget = false;
@@ -288,16 +401,27 @@ export function AppPage() {
       panelChatNeedsTargetRef.current = false;
       panelChatModelPresetRef.current = null;
     }
+    pendingAppContextRef.current = null;
+    if (target) writeStoredAppChatId(storage, target.appId, chatId);
     dispatch(agentActions.userMessageQueued({
       chatId,
       content,
       focus: true,
       clientRequestId,
+      ...(media.length
+        ? { media: media.map((item) => ({ url: item.url, name: item.name, kind: item.kind, path: item.path })) }
+        : {}),
       ...(targetValue ? { target: targetValue } : {})
     }));
-  }, [connection, target, dispatch]);
+  }, [connection, target, dispatch, storage, appContextForMessage]);
 
   const panelChatIdForView = target?.origin === "chat" ? target.chatId ?? null : panelChatId;
+  // While the panel is open, its conversation owns the page: a tool result from
+  // that chat updates this view instead of adding a second copy of the data.
+  const liveChatIds = useMemo(
+    () => (panelOpen && panelChatIdForView ? [panelChatIdForView] : []),
+    [panelOpen, panelChatIdForView]
+  );
 
   if (!target && pageError) {
     return (
@@ -344,11 +468,20 @@ export function AppPage() {
               open={panelOpen}
               appName={target.view.title || target.appId}
               chatId={panelChatIdForView}
+              chatCopy={target ? state.apps.items.find((app) => app.id === target.appId)?.chat : undefined}
               pendingAppMessage={pendingAppMessage}
-              onClose={() => setPanelOpen(false)}
+              onClose={() => {
+                setPanelOpen(false);
+                // A one-shot snapshot that was never sent should not attach to
+                // whatever the user types next.
+                pendingAppContextRef.current = null;
+              }}
               onEnsureChat={resolvePanelChat}
               onAppMessage={sendAppMessage}
               onSendUserMessage={sendUserMessage}
+              {...(agentClient
+                ? { onUploadMedia: (attachments) => agentClient.uploadAgentMedia(attachments) }
+                : {})}
               onPendingAppMessageConsumed={consumePendingAppMessage}
             />
           </div>
@@ -361,7 +494,9 @@ export function AppPage() {
             chatId={target.bridgeChatId}
             client={client}
             layout="page"
+            liveChatIds={liveChatIds}
             onOpenChat={openChat}
+            onModelContext={rememberModelContext}
           />
         ) : target ? (
           <div className="flex h-full items-center justify-center p-6 text-sm text-text-ink/55">

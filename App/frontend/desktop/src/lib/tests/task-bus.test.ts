@@ -13,6 +13,7 @@ import {
   markTaskReadInSnapshot,
   removeTasksBySessionIdsInSnapshot,
   saveTaskBusSnapshot,
+  setTasksArchivedInSnapshot,
   startNewSessionInSnapshot,
   syncAgentConversationToSnapshot,
   syncAgentTaskStatusesToSnapshot,
@@ -303,6 +304,36 @@ describe("TaskBus snapshot helpers", () => {
     expect(restoredTask?.streamingChunks).toBeUndefined();
     expect(restored.focusedTaskId).toBe("task-1");
     expect(restored.pendingNewSession).toBe(true);
+  });
+
+  it("setTasksArchived 归档对应会话的 Task、清理焦点，并在取消归档时恢复展示", () => {
+    const archivedTask = createTaskRecord({ input: "已归档的 app 会话", source: "main", sessionId: "chat-archived" }, { now: 1000, makeId: nextId(["task-1"]) });
+    const keptTask = createTaskRecord({ input: "保留任务", source: "pet", sessionId: "chat-kept" }, { now: 1200, makeId: nextId(["task-2"]) });
+    let snapshot = addTaskToSnapshot(addTaskToSnapshot(createEmptyTaskBusSnapshot(), keptTask), archivedTask);
+    snapshot = focusTaskInSnapshot(snapshot, archivedTask.id);
+
+    snapshot = setTasksArchivedInSnapshot(snapshot, ["websocket:chat-archived"], true);
+
+    expect(snapshot.tasks.find((task) => task.id === archivedTask.id)?.archived).toBe(true);
+    expect(snapshot.tasks.find((task) => task.id === keptTask.id)?.archived).toBeUndefined();
+    expect(snapshot.focusedTaskId).toBeNull();
+    expect(snapshot.pendingNewSession).toBe(false);
+    expect(setTasksArchivedInSnapshot(snapshot, ["websocket:chat-archived"], true)).toBe(snapshot);
+
+    snapshot = setTasksArchivedInSnapshot(snapshot, ["chat-archived"], false);
+
+    expect(snapshot.tasks.find((task) => task.id === archivedTask.id)?.archived).toBeUndefined();
+    expect(setTasksArchivedInSnapshot(snapshot, [], true)).toBe(snapshot);
+  });
+
+  it("localStorage 持久化 archived 标记，让归档会话不会在重启后回到桌宠列表", () => {
+    const storage = new MemoryStorage();
+    const task = createTaskRecord({ input: "归档持久化", source: "pet", sessionId: "session-1" }, { now: 1000, makeId: nextId(["task-1"]) });
+    const snapshot = setTasksArchivedInSnapshot(addTaskToSnapshot(createEmptyTaskBusSnapshot(), task), ["session-1"], true);
+
+    saveTaskBusSnapshot(storage, snapshot);
+
+    expect(loadTaskBusSnapshot(storage).tasks[0]?.archived).toBe(true);
   });
 
   it("Goal identity 只首次绑定运行中的 Task，旧 Task 不会被后续 Goal 接管", () => {

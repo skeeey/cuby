@@ -772,7 +772,14 @@ export type MemmyAgentSendMessageInput = {
   viewId?: string;
   appControlled?: boolean;
   /** Tells the agent which app page the user is viewing without marking the message as app-originated. */
-  appContext?: { appId: string; name?: string };
+  appContext?: {
+    appId: string;
+    name?: string;
+    /** Mounted view the message came from. */
+    viewId?: string;
+    /** App-defined snapshot of what the user is looking at; ignored past 2 KB. */
+    view?: Record<string, unknown>;
+  };
 };
 
 export interface MemmyAgentNewChatResult {

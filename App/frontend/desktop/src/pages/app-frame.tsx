@@ -288,7 +288,7 @@ export function AppFrame(props: AppFrameProps) {
   const taskStateCoordinator = agentRuntimeBridge?.taskStateCoordinator
     ?? standaloneRenderTaskStateCoordinator;
   const taskBus = useTaskBus();
-  const { syncAgentTaskStatuses } = taskBus;
+  const { setTasksArchived, syncAgentTaskStatuses } = taskBus;
   const [searchPaletteOpen, setSearchPaletteOpen] = useState(false);
   const [taskListMenuAnchor, setTaskListMenuAnchor] = useState<SidebarMenuAnchor | null>(null);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -408,6 +408,18 @@ export function AppFrame(props: AppFrameProps) {
       }))
     });
   }, [state.agent.goalStatesByChatId, state.agent.tasks, syncAgentTaskStatuses]);
+
+  // 归档只是侧栏的可见性开关，桌宠任务列表得跟着走，否则归档的会话会一直挂在桌宠上。
+  useEffect(() => {
+    if (state.agent.tasks.length === 0) return;
+    const archivedSessionIds: string[] = [];
+    const activeSessionIds: string[] = [];
+    for (const task of state.agent.tasks) {
+      (task.archived ? archivedSessionIds : activeSessionIds).push(task.chatId, task.sessionKey);
+    }
+    setTasksArchived(archivedSessionIds, true);
+    setTasksArchived(activeSessionIds, false);
+  }, [setTasksArchived, state.agent.tasks]);
 
   useEffect(() => {
     const current = new Set(state.agent.sessions.map((session) => session.key));

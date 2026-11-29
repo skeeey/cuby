@@ -266,6 +266,7 @@ describe("AppManager", () => {
       entries: [entry("demo", {
         name: "Demo",
         description: "Demo app",
+        chat: { intro: "Ask me anything about demo.", starters: ["Summarize", "Find gaps"] },
         ui: {
           resources: [{ uri: "ui://demo/home", entry: "ui/index.html" }],
           defaultResourceUri: "ui://demo/home",
@@ -288,6 +289,7 @@ describe("AppManager", () => {
       id: "demo",
       name: "Demo",
       description: "Demo app",
+      chat: { intro: "Ask me anything about demo.", starters: ["Summarize", "Find gaps"] },
       state: "ready",
       hasUi: true,
       ui: { defaultResourceUri: "ui://demo/home", prefersBorder: false },

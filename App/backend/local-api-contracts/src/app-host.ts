@@ -27,11 +27,18 @@ const AppHostEntryPointSchema = z.object({
   icon: z.string().optional(),
 }).strict();
 
+/** Copy for the app chat panel's empty state; see `ChatSchema` in app-manifest. */
+const AppHostChatSchema = z.object({
+  intro: z.string().optional(),
+  starters: z.array(z.string()).optional(),
+}).strict();
+
 /** Whitelisted app metadata returned by `GET /api/apps`. */
 export const AppHostSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string().optional(),
+  chat: AppHostChatSchema.optional(),
   version: z.string(),
   source: z.enum(["bundled", "user", "dev"]),
   state: AppHostStateSchema,

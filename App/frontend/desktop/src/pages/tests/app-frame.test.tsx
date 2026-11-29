@@ -821,10 +821,18 @@ describe("AppFrame", () => {
   it("syncs main task running state back to pet TaskBus sessions", () => {
     const source = readFileSync(resolve(__dirname, "..", "app-frame.tsx"), "utf8");
 
-    expect(source).toContain("const { syncAgentTaskStatuses } = taskBus;");
+    expect(source).toContain("const { setTasksArchived, syncAgentTaskStatuses } = taskBus;");
     expect(source).toContain("syncAgentTaskStatuses({");
     expect(source).toContain("sessionIds: [task.chatId, task.sessionKey]");
     expect(source).toContain("isRunning: task.runStartedAt != null");
+  });
+
+  it("mirrors sidebar archive flags onto pet TaskBus sessions", () => {
+    const source = readFileSync(resolve(__dirname, "..", "app-frame.tsx"), "utf8");
+
+    expect(source).toContain("setTasksArchived(archivedSessionIds, true);");
+    expect(source).toContain("setTasksArchived(activeSessionIds, false);");
+    expect(source).toContain("(task.archived ? archivedSessionIds : activeSessionIds).push(task.chatId, task.sessionKey);");
   });
 
   it("uses the shared confirm dialog for deleting archived conversations", () => {

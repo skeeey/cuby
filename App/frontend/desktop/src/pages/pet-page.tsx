@@ -318,7 +318,8 @@ export function resolvePetMainRouteTarget(input: { route?: AppRoutePath; explici
 
 /** Handles select mini task list items. */
 export function selectMiniTaskListItems(tasks: Task[]): MiniTaskListItem[] {
-  const sessionItems = groupMiniTaskListSessions(tasks);
+  // 已归档的会话在完整模式里不可见，桌宠列表与角标也不能再算上它们。
+  const sessionItems = groupMiniTaskListSessions(tasks.filter((task) => task.archived !== true));
   const activityDesc = (a: MiniTaskListItem, b: MiniTaskListItem) => b.activityAt - a.activityAt;
   const running = sessionItems
     .filter((item) => item.status === "processing" || item.status === "answering")

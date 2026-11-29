@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentAppView } from "../state/agent-tool-traces.js";
 import { cubyHostContext, detectCubyLocale, detectCubyTheme, injectAppCsp, watchCubyTheme } from "./app-theme.js";
 import { AppViewBridge } from "./app-view-bridge.js";
 import type { AppBridgeTransport } from "./app-view-types.js";
 import { AppViewFrame } from "./app-view-frame.js";
+import { registerLiveAppView, type LiveAppViewUpdate } from "./live-app-views.js";
 
 type AppFrameSize = { width: number; height: number };
 
@@ -70,8 +71,16 @@ export function AppViewHost(props: {
   chatId: string;
   client: AppBridgeTransport;
   layout?: "inline" | "page";
+  /**
+   * Chats whose tool results should update this view in place instead of adding
+   * a card to their transcript. Only a page with an open chat panel sets this;
+   * inline cards leave it undefined and keep the default routing.
+   */
+  liveChatIds?: string[];
   onOpenPage?: () => void;
-  onOpenChat?: (input: { message?: string }) => Promise<void>;
+  onOpenChat?: (input: { message?: string; context?: Record<string, unknown> }) => Promise<void>;
+  /** Latest view snapshot the app reported through `ui/update-model-context`. */
+  onModelContext?: (context: Record<string, unknown>) => void;
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const bridgeRef = useRef<AppViewBridge | null>(null);
@@ -83,14 +92,38 @@ export function AppViewHost(props: {
   const displayModeRef = useRef(displayMode);
   displayModeRef.current = displayMode;
   const layout = props.layout ?? "inline";
+  // A tool result can land while the app is still booting. The app drops any
+  // notification it receives before `ui/initialize`, so the newest one waits.
+  const appReadyRef = useRef(false);
+  const pendingUpdateRef = useRef<LiveAppViewUpdate | null>(null);
+  const liveChatIdsKey = (props.liveChatIds ?? []).join("|");
+  // Recreated bridges tear the app down, so the handler is read through a ref
+  // instead of becoming an effect dependency.
+  const onModelContextRef = useRef(props.onModelContext);
+  onModelContextRef.current = props.onModelContext;
 
   const currentHostContext = (mode: "inline" | "fullscreen"): Record<string, unknown> =>
     hostContextFor(mode, layout, measureAppFrame(iframeRef.current));
+
+  // Same notification pair the host sends at mount: a tool result produced
+  // outside this frame is still "this app's tool ran, here is the result".
+  const pushLiveUpdate = useCallback((update: LiveAppViewUpdate): void => {
+    const bridge = bridgeRef.current;
+    if (!bridge) return;
+    if (!appReadyRef.current) {
+      pendingUpdateRef.current = update;
+      return;
+    }
+    bridge.sendToolInput(update.arguments);
+    bridge.sendToolResult(update.result);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     setFrame(null);
     setError(null);
+    appReadyRef.current = false;
+    pendingUpdateRef.current = null;
 
     (async () => {
       try {
@@ -181,9 +214,16 @@ export function AppViewHost(props: {
       transport: props.client,
       layout: props.layout ?? "inline",
       onOpenChat: props.onOpenChat,
+      onModelContext: (context) => onModelContextRef.current?.(context),
       onDisplayModeChange: (mode) => setDisplayMode(mode),
       onSizeChange: (size) => {
         if (typeof size.height === "number" && size.height > 0) setHeight(size.height);
+      },
+      onInitialized: () => {
+        appReadyRef.current = true;
+        const pending = pendingUpdateRef.current;
+        pendingUpdateRef.current = null;
+        if (pending) pushLiveUpdate(pending);
       },
       onError: (message) => setError(message),
       ...(openLink ? { openLink } : {}),
@@ -195,7 +235,21 @@ export function AppViewHost(props: {
       bridgeRef.current = null;
       void bridge.teardown();
     };
-  }, [frame, props.client, props.view.appId, props.view.viewId, props.view.capabilities, props.layout, props.onOpenChat]);
+  }, [frame, props.client, props.view.appId, props.view.viewId, props.view.capabilities, props.layout, props.onOpenChat, pushLiveUpdate]);
+
+  // Only a mounted page whose chat panel is open claims routing. Register even
+  // before the frame finishes booting so a result produced during load is kept.
+  useEffect(() => {
+    if (!frame) return;
+    const chatIds = props.liveChatIds ?? [];
+    if (!chatIds.length) return;
+    return registerLiveAppView({
+      viewId: props.view.viewId,
+      appId: props.view.appId,
+      chatIds,
+      onChange: pushLiveUpdate
+    });
+  }, [frame, props.view.viewId, props.view.appId, liveChatIdsKey, pushLiveUpdate]);
 
   useEffect(() => {
     if (!frame) return;

@@ -123,6 +123,14 @@ export class AppManager {
         id: status.id,
         name: manifest.name,
         ...(manifest.description ? { description: manifest.description } : {}),
+        ...(manifest.chat
+          ? {
+              chat: {
+                ...(manifest.chat.intro ? { intro: manifest.chat.intro } : {}),
+                ...(manifest.chat.starters ? { starters: [...manifest.chat.starters] } : {}),
+              },
+            }
+          : {}),
         version: status.version,
         source: status.source,
         state: status.state,

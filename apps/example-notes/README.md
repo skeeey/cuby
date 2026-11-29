@@ -198,4 +198,4 @@ CUBY_DEV_APPS="$PWD/apps/example-notes" npm run dev:desktop
 - manifest 里禁止明文密钥；需要凭证时用 `credentials` 声明，由宿主注入；
 - app server 在 v1 视为可信的 build-time 代码，没有 OS 级沙箱。
 
-更多约定见 [`docs/app-packages.md`](../../docs/app-packages.md) 和 [`docs/superpowers/specs/2026-11-21-cuby-app-packages-design.md`](../../docs/superpowers/specs/2026-11-21-cuby-app-packages-design.md)。
+更多约定见 [`docs/apps/app-dev-guide.md`](../../docs/apps/app-dev-guide.md) 和 [`docs/superpowers/specs/2026-11-21-cuby-app-packages-design.md`](../../docs/superpowers/specs/2026-11-21-cuby-app-packages-design.md)。

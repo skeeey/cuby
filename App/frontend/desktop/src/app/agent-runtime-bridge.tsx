@@ -13,6 +13,7 @@ import {
 import { agentActions, appActions, createAgentOperationError, type AppAction } from "../state/app-actions.js";
 import { updateSidebarStateForTask, type AgentState } from "../state/agent-chat-slice.js";
 import { useAppState } from "../state/app-state.js";
+import { routeLiveAppToolResult } from "./live-app-views.js";
 import { useApiClients } from "./providers.js";
 import type { AppRoutePath } from "./routes.js";
 
@@ -661,6 +662,14 @@ export function AgentRuntimeBridge(props: {
     }
   }, [clearConnectRetryTimer, dispatch]);
 
+  // A tool result may belong to an app page that is already on screen. That
+  // delivery happens before the reducer so the view updates in the same tick
+  // the transcript records the call.
+  const dispatchAgentEvent = useCallback((event: MemmyAgentWsEvent, chatId?: string | null): void => {
+    routeLiveAppToolResult(event, chatId ?? subscribedChatRef.current);
+    dispatch(agentActions.wsEventReceived(event));
+  }, [dispatch]);
+
   const subscribeAgentChat = useCallback((nextConnection: MemmyAgentWebSocketConnection, chatId: string): void => {
     if (chatId === subscribedChatRef.current) {
       return;
@@ -669,9 +678,9 @@ export function AgentRuntimeBridge(props: {
     chatUnsubscribeRef.current?.();
     subscribedChatRef.current = chatId;
     chatUnsubscribeRef.current = nextConnection.onChat(chatId, (event) => {
-      dispatch(agentActions.wsEventReceived(event));
+      dispatchAgentEvent(event, chatId);
     });
-  }, [dispatch]);
+  }, [dispatchAgentEvent]);
 
   const ensureChatSubscription = useCallback((chatId: string): void => {
     const currentConnection = connectionRef.current;
@@ -726,10 +735,10 @@ export function AgentRuntimeBridge(props: {
         if (chatId === subscribedChatRef.current) {
           return;
         }
-        dispatch(agentActions.wsEventReceived(event));
+        dispatchAgentEvent(event);
       })
     ];
-  }, [dispatch]);
+  }, [dispatchAgentEvent]);
 
   useEffect(() => {
     return () => {
@@ -796,13 +805,13 @@ export function AgentRuntimeBridge(props: {
             }
           }
           if (isAgentConnectionEvent(event)) {
-            dispatch(agentActions.wsEventReceived(event));
+            dispatchAgentEvent(event);
           }
           if (
             isAgentQueueProjectionEvent(event)
             && event.chat_id !== subscribedChatRef.current
           ) {
-            dispatch(agentActions.wsEventReceived(event));
+            dispatchAgentEvent(event);
           }
         });
 
@@ -833,7 +842,7 @@ export function AgentRuntimeBridge(props: {
       isActive = false;
       cleanupConnection();
     };
-  }, [cleanupConnection, clearConnectRetryTimer, clients?.memmyAgent, dispatch, enabled, refreshModelCatalog, registerConnectionHandlers]);
+  }, [cleanupConnection, clearConnectRetryTimer, clients?.memmyAgent, dispatch, dispatchAgentEvent, enabled, refreshModelCatalog, registerConnectionHandlers]);
 
   useEffect(() => {
     const chatId = state.agent.currentChatId;

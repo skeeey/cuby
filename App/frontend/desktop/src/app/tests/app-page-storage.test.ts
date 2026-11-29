@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  APP_CHAT_SESSIONS_STORAGE_KEY,
   APP_PAGE_TARGET_STORAGE_KEY,
+  clearStoredAppChatId,
   clearStoredAppPageTarget,
+  readStoredAppChatId,
   readStoredAppPageTarget,
+  writeStoredAppChatId,
   writeStoredAppPageTarget
 } from "../app-page-storage.js";
 
@@ -71,5 +75,58 @@ describe("app page storage panel intent", () => {
     const storage = memoryStorage();
     writeStoredAppPageTarget(storage, { ...target, openPanel: true });
     expect(readStoredAppPageTarget(storage)?.openPanel).toBeUndefined();
+  });
+});
+
+describe("app chat session pointer", () => {
+  it("remembers a chat per app and keeps them apart", () => {
+    const storage = memoryStorage();
+    expect(readStoredAppChatId(storage, "demo")).toBeNull();
+    expect(writeStoredAppChatId(storage, "demo", "chat-1")).toBe(true);
+    expect(writeStoredAppChatId(storage, "notes", "chat-2")).toBe(true);
+    expect(readStoredAppChatId(storage, "demo")).toBe("chat-1");
+    expect(readStoredAppChatId(storage, "notes")).toBe("chat-2");
+
+    writeStoredAppChatId(storage, "demo", "chat-3");
+    expect(readStoredAppChatId(storage, "demo")).toBe("chat-3");
+  });
+
+  it("clears one pointer without touching the others", () => {
+    const storage = memoryStorage();
+    writeStoredAppChatId(storage, "demo", "chat-1");
+    writeStoredAppChatId(storage, "notes", "chat-2");
+    clearStoredAppChatId(storage, "demo");
+    expect(readStoredAppChatId(storage, "demo")).toBeNull();
+    expect(readStoredAppChatId(storage, "notes")).toBe("chat-2");
+  });
+
+  it("ignores empty ids and corrupted payloads", () => {
+    const storage = memoryStorage();
+    expect(writeStoredAppChatId(storage, "", "chat-1")).toBe(false);
+    expect(writeStoredAppChatId(storage, "demo", "  ")).toBe(false);
+    storage.setItem(APP_CHAT_SESSIONS_STORAGE_KEY, "[]");
+    expect(readStoredAppChatId(storage, "demo")).toBeNull();
+    storage.setItem(APP_CHAT_SESSIONS_STORAGE_KEY, JSON.stringify({ demo: 42 }));
+    expect(readStoredAppChatId(storage, "demo")).toBeNull();
+  });
+
+  it("drops the least recently pointed app once the map is full", () => {
+    const storage = memoryStorage();
+    for (let index = 0; index < 40; index += 1) {
+      writeStoredAppChatId(storage, `app-${index}`, `chat-${index}`);
+    }
+    expect(readStoredAppChatId(storage, "app-0")).toBeNull();
+    expect(readStoredAppChatId(storage, "app-39")).toBe("chat-39");
+    const stored = JSON.parse(storage.getItem(APP_CHAT_SESSIONS_STORAGE_KEY) ?? "{}");
+    expect(Object.keys(stored)).toHaveLength(32);
+  });
+
+  it("reports quota failures without throwing", () => {
+    const storage = {
+      setItem: () => { throw new Error("quota"); },
+      getItem: () => null,
+      removeItem: () => undefined
+    } as any;
+    expect(writeStoredAppChatId(storage, "demo", "chat-1")).toBe(false);
   });
 });

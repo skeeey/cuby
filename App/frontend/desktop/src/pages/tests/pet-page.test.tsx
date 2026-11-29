@@ -369,6 +369,16 @@ describe("PetPage helpers", () => {
     });
   });
 
+  it("mini 任务列表跳过完整模式已归档的会话，角标与运行计数都不再包含它们", () => {
+    const items = selectMiniTaskListItems([
+      task({ id: "archived-done", sessionId: "session-archived", title: "已归档完成任务", status: "done", startedAt: 9_000, updatedAt: 9_000, finishedAt: 9_100, archived: true }),
+      task({ id: "archived-running", sessionId: "session-archived-running", title: "已归档运行任务", status: "processing", startedAt: 9_500, updatedAt: 9_600, archived: true }),
+      task({ id: "active-done", sessionId: "session-active", title: "可见完成任务", status: "done", startedAt: 8_000, updatedAt: 8_000, finishedAt: 8_100 })
+    ]);
+
+    expect(items.map((item) => item.sessionId)).toEqual(["session-active"]);
+  });
+
   it("mini 任务列表按 session 展示 processing 加最近少量完成任务，按最近活动倒序且最多 6 条", () => {
     const items = selectMiniTaskListItems([
       task({ id: "done-old", sessionId: "session-old", status: "done", startedAt: 1_000, updatedAt: 1_000, finishedAt: 1_100 }),
@@ -924,6 +934,7 @@ function createBus(overrides: Partial<TaskBusValue> = {}): TaskBusValue {
     dismissTask: () => undefined,
     markTaskRead: () => undefined,
     removeTasksBySessionIds: () => undefined,
+    setTasksArchived: () => undefined,
     syncAgentConversation: () => undefined,
     syncAgentTaskStatuses: () => undefined,
     ...overrides

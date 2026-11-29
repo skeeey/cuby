@@ -3620,7 +3620,7 @@ function readableError(error: unknown): string {
   return error instanceof Error && error.message ? error.message : String(error);
 }
 
-function isPendingAttachmentReadyForUpload(item: PendingAttachment): boolean {
+export function isPendingAttachmentReadyForUpload(item: PendingAttachment): boolean {
   if (item.status !== "ready") {
     return false;
   }
@@ -3649,6 +3649,21 @@ function uploadClassificationForPendingAttachment(item: PendingAttachment): Agen
     kind: "file",
     mime: item.uploadMime!,
     extension: item.extension,
+  };
+}
+
+/**
+ * Converts a staged attachment into the upload payload shape.
+ *
+ * Shared with the app chat panel so both composers upload byte-identical
+ * filenames and MIME types.
+ */
+export function pendingAttachmentUploadInput(item: PendingAttachment): UploadAgentMediaInput {
+  return {
+    blob: uploadBlobForPendingAttachment(item),
+    name: safeAgentAttachmentFilename(item.fileName, uploadClassificationForPendingAttachment(item)),
+    kind: item.kind,
+    mime: uploadMimeForPendingAttachment(item)
   };
 }
 
@@ -3826,7 +3841,7 @@ export function fileToPendingAttachment(file: File, sourceKey: string, classific
   };
 }
 
-async function encodePendingAgentImage(file: File): Promise<{ blob: Blob; mime: AgentImageMime; bytes: number; normalized: boolean }> {
+export async function encodePendingAgentImage(file: File): Promise<{ blob: Blob; mime: AgentImageMime; bytes: number; normalized: boolean }> {
   if (typeof Worker === "undefined") {
     return encodeAgentImage(file);
   }
@@ -3866,7 +3881,7 @@ function createPreviewUrl(file: File): string {
   return "";
 }
 
-function revokePendingAttachment(item: PendingAttachment): void {
+export function revokePendingAttachment(item: PendingAttachment): void {
   if (item.kind === "image" && item.previewUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
     URL.revokeObjectURL(item.previewUrl);
   }

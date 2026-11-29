@@ -1,9 +1,13 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../i18n/i18n-provider.js";
 import { zhCNMessages } from "../../i18n/messages.js";
 import type { AppPageTarget } from "../../state/apps-slice.js";
 import { AppPageView } from "../app-page.js";
+
+const pageSourcePath = fileURLToPath(new URL("../app-page.tsx", import.meta.url));
 
 const target: AppPageTarget = {
   appId: "demo",
@@ -40,5 +44,16 @@ describe("AppPage", () => {
       </I18nProvider>
     );
     expect(html).toContain(zhCNMessages["app.page.empty"]);
+  });
+
+  it("shares one in-flight new-chat request between panel callers", () => {
+    // The panel's ensure effect can ask for a chat twice in the same tick (it
+    // re-runs when this component's callbacks change, and React remounts
+    // effects in development). The socket accepts one `new_chat` at a time, so
+    // the second caller must join the first instead of starting another.
+    const source = readFileSync(pageSourcePath, "utf8").replace(/\r\n/g, "\n");
+    expect(source).toContain("if (panelChatInFlightRef.current) return panelChatInFlightRef.current;");
+    expect(source).toContain("panelChatInFlightRef.current = task;");
+    expect(source).toContain("if (panelChatEpochRef.current !== epoch) {");
   });
 });

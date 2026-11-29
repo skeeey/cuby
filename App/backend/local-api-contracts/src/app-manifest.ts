@@ -109,18 +109,37 @@ const IntegritySchema = z.object({
   algorithm: z.string().min(1),
 }).strict();
 
+/**
+ * Copy the app shows above its chat composer. It is read by people, never by the
+ * model: the only door between the agent and an app is its tools, so letting
+ * manifest text reach the prompt would be a second, unreviewed one. Describing
+ * the app *to* the model belongs in the MCP `initialize` instructions — a path the
+ * host does not consume yet (see the app-chat binding spec, TODO-4).
+ */
+const ChatSchema = z.object({
+  intro: z.string().min(1).max(200).optional(),
+  starters: z.array(z.string().min(1).max(80)).min(1).max(4).optional(),
+}).strict();
+
 export const AppManifestSchema = z.object({
   schemaVersion: z.literal(1),
   id: z.string().regex(APP_ID_RE),
   name: z.string().min(1),
   version: z.string().regex(SEMVER_RE),
   description: z.string().optional(),
+  chat: ChatSchema.optional(),
   engines: z.object({
     cuby: z.string().min(1),
   }).strict(),
   server: ServerSchema,
   credentials: z.array(CredentialSchema).optional(),
   ui: UiSchema.optional(),
+  /**
+   * Reserved for a later version. The schema accepts it so existing packages stay
+   * parseable, but nothing reads it: `SkillsLoader` only scans the workspace and
+   * builtin roots, so an app's SKILL.md is never discovered. Declaring skills is a
+   * silent no-op today — see TODO-5 in the app-chat binding spec before relying on it.
+   */
   skills: z.array(SkillSchema).optional(),
   entryPoints: z.array(EntryPointSchema).optional(),
   capabilities: CapabilitiesSchema,

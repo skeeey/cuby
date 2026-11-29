@@ -4,6 +4,14 @@
   "name": "Example Notes",
   "version": "0.1.0",
   "description": "A tiny notes app that shows how a Cuby app package is written, run, and configured.",
+  "chat": {
+    "intro": "A tiny notes app. Ask Cuby to jot something down, tidy the list, or summarize it.",
+    "starters": [
+      "Create a note for my today's meeting",
+      "Summarize these notes",
+      "Find duplicate notes"
+    ]
+  },
   "engines": { "cuby": ">=0.0.1" },
   "server": {
     "scope": "global",

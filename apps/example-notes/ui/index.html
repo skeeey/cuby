@@ -101,6 +101,7 @@
     const state = { notes: [], nextId: 1 };
     const pending = new Map();
     let listInFlight = false;
+    let lastReportedContext = "";
     const statusEl = document.getElementById("status");
     const errorEl = document.getElementById("error");
     const notesEl = document.getElementById("notes");
@@ -138,6 +139,29 @@
       errorEl.hidden = !text;
     }
 
+    // What the user can see right now. The agent has no other window into this
+    // page, so "the third note" is only resolvable if we hand it ids and texts.
+    function currentViewSnapshot() {
+      // The host drops a snapshot over 2 KB instead of truncating it, so an
+      // oversized one would silently leave the model with no state at all.
+      // Send what the current view needs, not the whole database.
+      return {
+        noteCount: state.notes.length,
+        notes: state.notes.slice(0, 8).map((note) => ({
+          id: note.id,
+          text: note.text.length > 60 ? `${note.text.slice(0, 60)}…` : note.text,
+        })),
+      };
+    }
+
+    function reportViewContext() {
+      const snapshot = currentViewSnapshot();
+      const serialized = JSON.stringify(snapshot);
+      if (serialized === lastReportedContext) return;
+      lastReportedContext = serialized;
+      request("ui/update-model-context", { context: snapshot });
+    }
+
     function renderNotes() {
       notesEl.replaceChildren();
       if (!state.notes.length) {
@@ -145,6 +169,7 @@
         empty.className = "empty";
         empty.textContent = "No notes yet. Add one above.";
         notesEl.append(empty);
+        reportViewContext();
         return;
       }
       for (const note of state.notes) {
@@ -167,6 +192,7 @@
         item.append(body, remove);
         notesEl.append(item);
       }
+      reportViewContext();
     }
 
     function applyNotes(result) {
@@ -180,7 +206,13 @@
         state.notes = notes;
         renderNotes();
         setError("");
+        return;
       }
+      // The host also forwards tool results produced outside this frame (the
+      // app chat running this app's tools). Those results are a state-change
+      // hint, not this app's own answer, so re-read the list instead of
+      // waiting for the poll below.
+      refreshNotes();
     }
 
     function addNote() {
@@ -198,12 +230,11 @@
     }
 
     function askCuby() {
-      const summary = state.notes.length
-        ? state.notes.map((note) => `- ${note.text}`).join("\n")
-        : "(no notes yet)";
-      request("ui/open-chat", {
-        message: `Here are my notes:\n${summary}\n\nPlease suggest a short title for this list.`,
-      });
+      // This button opens the panel; it does not put words in the user's mouth.
+      // The view snapshot is already reported through `ui/update-model-context`,
+      // so the agent knows what is on screen and the user can ask anything
+      // ("suggest a title", "what did I add today") against that state.
+      request("ui/open-chat", {});
     }
 
     window.addEventListener("message", (event) => {
@@ -239,6 +270,7 @@
         setStatus("Chat opened");
         return;
       }
+      if (method === "ui/update-model-context") return;
       applyNotes(message.result);
     });
 
