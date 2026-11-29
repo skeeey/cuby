@@ -2,7 +2,7 @@ import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../i18n/i18n-provider.js";
 import type { AgentAppView } from "../../state/agent-tool-traces.js";
-import { AppViewHost } from "../app-view-host.js";
+import { AppViewHost, measureAppFrame } from "../app-view-host.js";
 
 const view: AgentAppView = {
   viewId: "v1",
@@ -22,6 +22,25 @@ const client = {
   sendMessage: vi.fn(),
   readViewResult: vi.fn()
 };
+
+describe("measureAppFrame", () => {
+  it("reports the frame box instead of the window box", () => {
+    const iframe = {
+      getBoundingClientRect: () => ({ width: 1006.4, height: 654.6 })
+    } as unknown as HTMLIFrameElement;
+
+    expect(measureAppFrame(iframe)).toEqual({ width: 1006, height: 655 });
+  });
+
+  it("reports nothing before the frame has a box", () => {
+    expect(measureAppFrame(null)).toBeNull();
+    const collapsed = {
+      getBoundingClientRect: () => ({ width: 0, height: 0 })
+    } as unknown as HTMLIFrameElement;
+
+    expect(measureAppFrame(collapsed)).toBeNull();
+  });
+});
 
 describe("AppViewHost page layout", () => {
   it("fills the container and omits the inline card header", () => {

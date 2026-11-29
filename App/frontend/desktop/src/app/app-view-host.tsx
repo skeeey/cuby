@@ -5,15 +5,41 @@ import { AppViewBridge } from "./app-view-bridge.js";
 import type { AppBridgeTransport } from "./app-view-types.js";
 import { AppViewFrame } from "./app-view-frame.js";
 
+type AppFrameSize = { width: number; height: number };
+
+/**
+ * Measures the box the app actually occupies.
+ *
+ * A full-page app does not fill the window: the host reserves the title-bar strip
+ * at the top and may dock the chat panel beside it, so reporting `window.innerWidth`
+ * would overstate both edges of the frame.
+ *
+ * @param iframe The mounted app frame, if any.
+ * @returns Rounded frame size, or null before layout.
+ */
+export function measureAppFrame(iframe: HTMLIFrameElement | null): AppFrameSize | null {
+  if (!iframe) {
+    return null;
+  }
+
+  const rect = iframe.getBoundingClientRect();
+  if (!(rect.width > 0) || !(rect.height > 0)) {
+    return null;
+  }
+
+  return { width: Math.round(rect.width), height: Math.round(rect.height) };
+}
+
 function hostContextFor(
   displayMode: "inline" | "fullscreen",
   layout: "inline" | "page" = "inline",
+  frame: AppFrameSize | null = null,
 ): Record<string, unknown> {
   const page = layout === "page";
   return cubyHostContext({
     displayMode: page ? "fullscreen" : displayMode,
     container: page
-      ? {
+      ? frame ?? {
           width: typeof window !== "undefined" ? window.innerWidth : 1200,
           height: typeof window !== "undefined" ? window.innerHeight : 800,
         }
@@ -56,6 +82,10 @@ export function AppViewHost(props: {
   const [height, setHeight] = useState(320);
   const displayModeRef = useRef(displayMode);
   displayModeRef.current = displayMode;
+  const layout = props.layout ?? "inline";
+
+  const currentHostContext = (mode: "inline" | "fullscreen"): Record<string, unknown> =>
+    hostContextFor(mode, layout, measureAppFrame(iframeRef.current));
 
   useEffect(() => {
     let cancelled = false;
@@ -147,7 +177,7 @@ export function AppViewHost(props: {
     const bridge = new AppViewBridge({
       iframe,
       view: frame.view,
-      hostContext: () => hostContextFor(displayModeRef.current, props.layout ?? "inline"),
+      hostContext: () => currentHostContext(displayModeRef.current),
       transport: props.client,
       layout: props.layout ?? "inline",
       onOpenChat: props.onOpenChat,
@@ -169,15 +199,46 @@ export function AppViewHost(props: {
 
   useEffect(() => {
     if (!frame) return;
-    bridgeRef.current?.sendHostContextChanged(hostContextFor(displayMode, props.layout ?? "inline"));
+    bridgeRef.current?.sendHostContextChanged(currentHostContext(displayMode));
   }, [displayMode, frame, props.layout]);
 
   useEffect(() => {
     if (!frame) return;
     return watchCubyTheme(() => {
-      bridgeRef.current?.sendHostContextChanged(hostContextFor(displayModeRef.current, props.layout ?? "inline"));
+      bridgeRef.current?.sendHostContextChanged(currentHostContext(displayModeRef.current));
     });
   }, [frame, props.layout]);
+
+  // The host can resize the frame without reloading it: the user drags the
+  // docked chat panel, or the window changes size. Re-publish the container so
+  // the app's own layout decisions track the box it actually got.
+  useEffect(() => {
+    if (!frame || layout !== "page") return;
+    const iframe = iframeRef.current;
+    if (!iframe || typeof ResizeObserver !== "function") return;
+
+    let lastWidth = Math.round(iframe.getBoundingClientRect().width);
+    let lastHeight = Math.round(iframe.getBoundingClientRect().height);
+    let scheduled = 0;
+
+    const observer = new ResizeObserver(() => {
+      if (scheduled) return;
+      scheduled = requestAnimationFrame(() => {
+        scheduled = 0;
+        const size = measureAppFrame(iframe);
+        if (!size || (size.width === lastWidth && size.height === lastHeight)) return;
+        lastWidth = size.width;
+        lastHeight = size.height;
+        bridgeRef.current?.sendHostContextChanged(currentHostContext(displayModeRef.current));
+      });
+    });
+
+    observer.observe(iframe);
+    return () => {
+      if (scheduled) cancelAnimationFrame(scheduled);
+      observer.disconnect();
+    };
+  }, [frame, layout]);
 
   const expanded = displayMode === "fullscreen";
   const page = props.layout === "page";
