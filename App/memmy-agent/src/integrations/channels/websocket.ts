@@ -14,6 +14,7 @@ import {
 import { requestMcpReload } from "../../core/agent-runtime/tools/mcp.js";
 import { normalizeWebuiAppContext } from "../../apps/context.js";
 import { BaseChannel, type ChannelHandleMessageOptions } from "./base.js";
+import { safeAttachmentName } from "./attachment-name.js";
 import {
   INBOUND_META_RUNTIME_CONTROL,
   InboundMessage,
@@ -264,9 +265,6 @@ const MCP_PRESET_ACTIONS_BY_PATH: Record<string, string> = {
 };
 
 const MAX_WEBUI_UPLOAD_BODY_BYTES = 256 * 1024 * 1024;
-// Control characters and the escaped path separators are intentional filename exclusions.
-// eslint-disable-next-line no-control-regex, no-useless-escape
-const UNSAFE_FILENAME_CHARS = /[<>:"\/\\|?*\x00-\x1F]/g;
 const IMAGE_MIME_ALLOWED = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const DOCUMENT_MIME_BY_EXTENSION: Record<string, string> = {
   ".pdf": "application/pdf",
@@ -5349,9 +5347,13 @@ function boundedNumber(value: any, min: number, max: number, field: string): num
   return parsed;
 }
 
+/**
+ * Uploads and staged artifacts keep their unicode names: this path's historical
+ * sanitizer only stripped Windows-reserved characters, and users see the name in
+ * the attachment chip, so `小短文.pdf` must not arrive as `_.pdf`.
+ */
 function safeFilename(name: string): string {
-  const base = path.basename(name || "attachment").replace(UNSAFE_FILENAME_CHARS, "_").trim();
-  return base && base !== "." && base !== ".." ? base : "attachment";
+  return safeAttachmentName(name, "attachment", { unicode: true });
 }
 
 function extensionForImageMime(mime: string): string {

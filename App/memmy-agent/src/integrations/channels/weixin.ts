@@ -12,6 +12,7 @@ import path from "node:path";
 import QRCode from "qrcode";
 import { OutboundMessage } from "../../core/runtime-messages/index.js";
 import { getMediaDir, getRuntimeSubdir } from "../../config/paths.js";
+import { safeAttachmentName } from "./attachment-name.js";
 import { BaseChannel } from "./base.js";
 
 export const ITEM_TEXT = 1;
@@ -744,9 +745,11 @@ export class WeixinChannel extends BaseChannel {
 
       const mediaDir = getMediaDir("weixin");
       fs.mkdirSync(mediaDir, { recursive: true });
-      const finalName =
-        path.basename(filename || "") ||
+      const fallbackName =
         `${mediaType}_${Math.trunc(nowSeconds())}_${Math.abs(hashString(encryptQueryParam || fullUrl))}${extForType(mediaType)}`;
+      // `path.basename("..")` used to survive as `..`, which aims `path.join` at the
+      // parent directory. WeChat filenames can be Chinese, so unicode is kept.
+      const finalName = safeAttachmentName(filename, fallbackName, { unicode: true });
       const filePath = path.join(mediaDir, finalName);
       await fsp.writeFile(filePath, data);
       return filePath;

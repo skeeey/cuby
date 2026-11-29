@@ -4,6 +4,7 @@ import { lookup } from "mime-types";
 import { OutboundMessage } from "../../core/runtime-messages/index.js";
 import { getMediaDir } from "../../config/paths.js";
 import { validateResolvedUrl, validateUrlTarget } from "../../security/network.js";
+import { safeAttachmentName } from "./attachment-name.js";
 import { BaseChannel } from "./base.js";
 
 export const DINGTALK_MAX_REMOTE_MEDIA_BYTES = 20 * 1024 * 1024;
@@ -112,7 +113,7 @@ function responseContent(resp: any): Buffer {
 }
 
 function safeFilename(name: string): string {
-  return path.basename(name || "file").replace(/[^\w.\-]+/g, "_") || "file";
+  return safeAttachmentName(name, "file");
 }
 
 /** DingTalk permission-error keywords for both API shapes: code/message and errcode/errmsg. */

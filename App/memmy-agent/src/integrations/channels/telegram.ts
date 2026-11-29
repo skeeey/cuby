@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { safeAttachmentName } from "./attachment-name.js";
 import { BaseChannel } from "./base.js";
 import { OutboundMessage } from "../../core/runtime-messages/index.js";
 import { getMediaDir } from "../../config/paths.js";
@@ -1114,12 +1115,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 function safeFilename(name: string): string {
-  return (
-    path
-      .basename(name || "telegram")
-      .replace(/[^\w.-]/g, "_")
-      .replace(/^[._-]+/, "") || "telegram"
-  );
+  return safeAttachmentName(name, "telegram");
 }
 
 function normalizeInboundTelegramMessage(message: any): any {

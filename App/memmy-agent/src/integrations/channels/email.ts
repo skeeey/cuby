@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { OutboundMessage } from "../../core/runtime-messages/index.js";
 import { getMediaDir } from "../../config/paths.js";
+import { safeAttachmentName } from "./attachment-name.js";
 import { BaseChannel } from "./base.js";
 
 export type EmailAuthResult = [spfPass: boolean, dkimPass: boolean];
@@ -169,7 +170,7 @@ function splitMultipart(body: string, boundary: string): string[] {
 }
 
 function safeFilename(name: string): string {
-  return path.basename(String(name || "attachment")).replace(/[^\w.\-]+/g, "_") || "attachment";
+  return safeAttachmentName(name, "attachment");
 }
 
 function mimeMatches(contentType: string, patterns: string[]): boolean {

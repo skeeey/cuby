@@ -4,12 +4,12 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { OutboundMessage } from "../../core/runtime-messages/index.js";
 import { getMediaDir } from "../../config/paths.js";
+import { safeAttachmentName } from "./attachment-name.js";
 import { BaseChannel } from "./base.js";
 
 export const WECOM_AVAILABLE = true;
 export const WECOM_UPLOAD_MAX_BYTES = 1024 * 1024 * 200;
 
-const SAFE_NAME_RE = /[^\w.\-()[\]（）【】\u4e00-\u9fff]+/gu;
 const IMAGE_EXTS = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"]);
 const VIDEO_EXTS = new Set([".mp4", ".avi", ".mov"]);
 const AUDIO_EXTS = new Set([".amr", ".mp3", ".wav", ".ogg"]);
@@ -29,9 +29,12 @@ function asArray(value: unknown): string[] {
   return Array.isArray(value) ? value.map(String) : [];
 }
 
+/**
+ * WeCom names are user-facing and often Chinese, and callers default an empty
+ * result themselves, so unicode and brackets are kept and `""` may come back.
+ */
 export function sanitizeFilename(name: string): string {
-  const base = path.basename(String(name || "").trim());
-  return base.replace(SAFE_NAME_RE, "_").replace(/^[._ ]+|[._ ]+$/g, "");
+  return safeAttachmentName(name, "", { unicode: true, extra: "()[]（）【】" });
 }
 
 export function guessWecomMediaType(filename: string): string {
