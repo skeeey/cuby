@@ -26,6 +26,7 @@ import {
   resolvePetAgentErrorMessage,
   resolvePetAgentEventAction,
   resolvePetFullRoute,
+  isSamePetSession,
   resolvePetMainRouteSessionId,
   resolvePetMainRouteTarget,
   selectMiniTaskListItems,
@@ -137,6 +138,54 @@ describe("PetPage helpers", () => {
     const older = task({ id: "done-2", sessionId: "session-older", status: "done", finishedAt: 900 });
 
     expect(resolvePetMainRouteTarget({ pendingNewSession: true, focusedTask: focused, lastFinishedTask: older, now: 1_000 + 4 * 60_000 })).toEqual({ route: "/main", agentChatId: "session-visible" });
+  });
+
+  it("session id 比较忽略 websocket 前缀，归档标记才认得出同一会话", () => {
+    expect(isSamePetSession("websocket:chat-1", "chat-1")).toBe(true);
+    expect(isSamePetSession("chat-1", "websocket:chat-1")).toBe(true);
+    expect(isSamePetSession("websocket:chat-1", "websocket:chat-1")).toBe(true);
+    expect(isSamePetSession("chat-1", "chat-2")).toBe(false);
+  });
+
+  it("归档的会话不会被桌宠带回完整模式，候选逐级回落到可用会话", () => {
+    const archived = task({ id: "done-archived", sessionId: "session-archived", status: "done", finishedAt: 2_000, archived: true });
+    const visible = task({ id: "done-visible", sessionId: "session-visible", status: "done", finishedAt: 1_000 });
+    const isSessionOpenable = (sessionId: string) => sessionId !== "session-archived";
+
+    expect(resolvePetMainRouteSessionId({
+      explicitSessionId: "session-archived",
+      pendingNewSession: false,
+      focusedTask: null,
+      lastFinishedTask: visible,
+      isSessionOpenable
+    })).toBe("session-visible");
+    expect(resolvePetMainRouteSessionId({
+      pendingNewSession: false,
+      focusedTask: null,
+      lastFinishedTask: visible,
+      rememberedSessionId: "session-archived",
+      isSessionOpenable
+    })).toBe("session-visible");
+    expect(resolvePetMainRouteSessionId({
+      pendingNewSession: false,
+      focusedTask: archived,
+      lastFinishedTask: visible,
+      isSessionOpenable
+    })).toBe("session-visible");
+    expect(resolvePetMainRouteSessionId({
+      explicitSessionId: "session-archived",
+      pendingNewSession: false,
+      focusedTask: null,
+      lastFinishedTask: archived,
+      isSessionOpenable
+    })).toBeUndefined();
+    // 没有过滤函数时保持旧行为，未知会话照旧可用
+    expect(resolvePetMainRouteSessionId({
+      explicitSessionId: "session-archived",
+      pendingNewSession: false,
+      focusedTask: null,
+      lastFinishedTask: visible
+    })).toBe("session-archived");
   });
 
   it("未登录时桌宠展开完整模式回到登录入口而不是主界面", () => {
@@ -778,10 +827,19 @@ describe("PetPageView SSR", () => {
     expect(source).toContain("onNavigate(route)");
   });
 
+  it("返回完整模式前先剔除已归档会话，避免带着归档对话进 app", () => {
+    const source = readFileSync(petPageSourcePath, "utf8");
+
+    expect(source).toContain("const isSessionOpenable = useCallback<PetSessionOpenable>(");
+    expect(source).toContain("isSamePetSession(task.sessionId, sessionId) && task.archived === true");
+    expect(source).toContain("mainRoute === \"/main\" && sessionIdOverride && isSessionOpenable(sessionIdOverride)");
+    expect(source).toContain("if (explicitSessionId && !isSessionOpenable(explicitSessionId)) {");
+  });
+
   it("app 会话的桌宠任务直接进它的 app，并带着会话 id", () => {
     const source = readFileSync(petPageSourcePath, "utf8");
 
-    expect(source).toContain("const appTask = agentChatId ? tasks.find((task) => task.sessionId === agentChatId) ?? null : null;");
+    expect(source).toContain("const appTask = agentChatId ? tasks.find((task) => isSamePetSession(task.sessionId, agentChatId)) ?? null : null;");
     expect(source).toContain('const route: AppRoutePath = appId ? "/apps" : mainRoute;');
     expect(source).toContain("...(appId ? { appId } : {})");
   });
@@ -791,8 +849,8 @@ describe("PetPageView SSR", () => {
 
     expect(source).toContain("lastMainRouteSessionIdRef.current = focusedTask.sessionId;");
     expect(source).toContain("const selectedSessionId = explicitSessionId ?? resolveFocusedTaskRouteChatId(focusedTask);");
-    expect(source).toContain("if (input.rememberedSessionId) {");
-    expect(source.indexOf("if (input.rememberedSessionId) {")).toBeLessThan(source.indexOf("const focusedSessionId = resolveFocusedTaskRouteChatId(input.focusedTask);"));
+    expect(source).toContain("const rememberedSessionId = openable(input.rememberedSessionId);");
+    expect(source.indexOf("const rememberedSessionId = openable(input.rememberedSessionId);")).toBeLessThan(source.indexOf("const focusedSessionId = openable(resolveFocusedTaskRouteChatId(input.focusedTask));"));
     expect(source).not.toContain("resolvePetMainRouteSessionId({ explicitSessionId, pendingNewSession, focusedTask, lastFinishedTask });");
     expect(source).toContain("navigateToMain(contextMenu.sessionId ?? undefined)");
     expect(source).toContain('event.currentTarget.closest<HTMLElement>("[data-pet-root]")');
