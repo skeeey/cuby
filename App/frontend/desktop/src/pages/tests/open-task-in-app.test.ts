@@ -5,6 +5,7 @@ import {
   loadTaskChatForPanel,
   openTaskInApp,
   resolveTaskAppDisplayName,
+  shouldOpenTaskInApp,
   taskOpenInAppRequest,
 } from "../open-task-in-app.js";
 
@@ -61,6 +62,27 @@ describe("resolveTaskAppDisplayName", () => {
     expect(resolveTaskAppDisplayName([], task({ appId: "example-notes", appName: "Notes" }))).toBe("Notes");
     expect(resolveTaskAppDisplayName([], task({ appId: "example-notes" }))).toBe("example-notes");
     expect(resolveTaskAppDisplayName([], task())).toBeNull();
+  });
+});
+
+describe("shouldOpenTaskInApp", () => {
+  const apps = { status: "ready", items: [{ id: "example-notes", state: "enabled" }] };
+
+  it("routes app chats into their app", () => {
+    expect(shouldOpenTaskInApp(task({ appId: "example-notes" }), apps)).toBe(true);
+  });
+
+  it("keeps plain chats and disabled apps in the chat view", () => {
+    expect(shouldOpenTaskInApp(task(), apps)).toBe(false);
+    expect(shouldOpenTaskInApp(task({ appId: "example-notes" }), {
+      status: "ready",
+      items: [{ id: "example-notes", state: "disabled" }],
+    })).toBe(false);
+    expect(shouldOpenTaskInApp(task({ appId: "gone" }), apps)).toBe(false);
+  });
+
+  it("does not veto the app before the app list has loaded", () => {
+    expect(shouldOpenTaskInApp(task({ appId: "example-notes" }), { status: "loading", items: [] })).toBe(true);
   });
 });
 
@@ -124,13 +146,24 @@ describe("openTaskInApp", () => {
     });
   });
 
-  it("does nothing for a non-app task", () => {
+  it("does nothing for a non-app task", async () => {
     const openApp = vi.fn();
-    openTaskInApp(task(), {
+    const opened = await openTaskInApp(task(), {
       client: null,
       connection: { openApp } as any,
       dispatch: vi.fn(),
     });
     expect(openApp).not.toHaveBeenCalled();
+    expect(opened).toBe(false);
+  });
+
+  it("reports a failed open so the caller can fall back to chat", async () => {
+    const opened = await openTaskInApp(task({ appId: "example-notes" }), {
+      client: null,
+      connection: { openApp: async () => { throw new Error("app unavailable"); } } as any,
+      dispatch: vi.fn(),
+    });
+
+    expect(opened).toBe(false);
   });
 });

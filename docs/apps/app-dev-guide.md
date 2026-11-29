@@ -178,6 +178,7 @@ The directory name must match `app.json.id`; the build rejects a mismatch.
 | `description` | no | short description |
 | `chat` | no | copy for the app chat panel's empty state: `intro` (≤ 200 chars) and `starters` (1–4 items, ≤ 80 chars each). People only — see "App chat copy" below. |
 | `engines.cuby` | yes | semver range; unsatisfied apps are disabled with an error |
+| `access.organizations` | no | who may see the app: omitted or `["*"]` = any signed-in user; names = only those organizations. See "Visibility by organization" below. |
 | `server.scope` | no | `"global"` (default) or `"session"` (one process per chat) |
 | `server.transport` | yes | `"stdio"` in v1 (`"streamableHttp"` is reserved) |
 | `server.command` | yes | string or `{ "<platform>-<arch>": "..." }` |
@@ -201,6 +202,35 @@ The directory name must match `app.json.id`; the build rejects a mismatch.
 | `build` | no | `ui.command` / `ui.output` and `include` / `exclude` |
 | `licenses` | no | third-party notices; used by future packaging |
 | `integrity` | no | hash algorithm; build writes `registry.json` hashes |
+
+### Visibility by organization
+
+```json
+"access": { "organizations": ["*"] }        // default: every signed-in user
+"access": { "organizations": ["yeebo"] }    // only members of yeebo
+"access": { "organizations": [] }           // nobody; same as disabling
+```
+
+- Matching is by organization **name**, trimmed and case-folded. The instance's
+  numeric organization id changes per deployment, so it cannot be written into a
+  manifest that ships everywhere. Renaming an organization hides the app until
+  the manifest is updated.
+- `"*"` must be listed alone; mixing it with names is a manifest error.
+- An unauthenticated caller sees only `"*"` apps. The failure mode is always
+  "hidden".
+- The host enforces this in three places, not in the sidebar alone: a hidden app
+  is **not started**, its tools are **not registered** with the model, and
+  `apps/open`, tool calls, and bridge calls are **refused**. Filtering only the
+  sidebar would leave a running server and callable tools behind.
+- `source: "dev"` apps bypass the check so a local checkout runs without signing in.
+- Organization-scoped apps keep their data apart:
+  `${APP_DATA}` becomes `<app-data>/<organization>/<app-id>`, so one
+  organization never reads another's files. Wildcard apps keep `<app-data>/<app-id>`:
+  they are the same app for everyone, and splitting their data would make notes
+  look deleted after an account switch.
+- Switching accounts or organizations stops every app and restarts the visible
+  set; an app server keeps the `APP_DATA` it was started with, so it cannot be
+  reused across identities.
 
 ### Placeholders
 

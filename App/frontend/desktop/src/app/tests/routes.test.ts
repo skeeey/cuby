@@ -750,27 +750,44 @@ describe("desktop route table", () => {
     expect(resolveMainWindowRouteTarget({ route: "/main", hash: "pet-avatar", agentChatId: "chat-1" })).toEqual({
       route: "/main",
       hash: "pet-avatar",
-      agentChatId: "chat-1"
+      agentChatId: "chat-1",
+      appId: null
     });
     expect(resolveMainWindowRouteTarget({ route: "/settings", hash: "avatar_2", agentChatId: "pet:session_1" })).toEqual({
       route: "/settings",
       hash: "avatar_2",
-      agentChatId: null
+      agentChatId: null,
+      appId: null
+    });
+    expect(resolveMainWindowRouteTarget({ route: "/apps", agentChatId: "chat-1", appId: "example-notes" })).toEqual({
+      route: "/apps",
+      hash: null,
+      agentChatId: "chat-1",
+      appId: "example-notes"
+    });
+    expect(resolveMainWindowRouteTarget({ route: "/apps", agentChatId: "chat-1" })).toEqual({
+      route: "/apps",
+      hash: null,
+      agentChatId: null,
+      appId: null
     });
     expect(resolveMainWindowRouteTarget({ route: "/welcome", agentChatId: "chat-1" })).toEqual({
       route: "/welcome",
       hash: null,
-      agentChatId: null
+      agentChatId: null,
+      appId: null
     });
     expect(resolveMainWindowRouteTarget({ route: "/unknown", hash: "../bad", agentChatId: "../bad" })).toEqual({
       route: null,
       hash: null,
-      agentChatId: null
+      agentChatId: null,
+      appId: null
     });
     expect(resolveMainWindowRouteTarget(null)).toEqual({
       route: null,
       hash: null,
-      agentChatId: null
+      agentChatId: null,
+      appId: null
     });
   });
 

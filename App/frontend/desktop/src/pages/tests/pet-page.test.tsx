@@ -775,7 +775,15 @@ describe("PetPageView SSR", () => {
     expect(source).toContain("window.memmy.setPetWindow(false, target)");
     expect(source).toContain("rememberFocusSession(target.agentChatId);");
     expect(source).toContain("onExpand={() => navigateToMain(focusedTask.sessionId)}");
-    expect(source).toContain("onNavigate(mainRoute)");
+    expect(source).toContain("onNavigate(route)");
+  });
+
+  it("app 会话的桌宠任务直接进它的 app，并带着会话 id", () => {
+    const source = readFileSync(petPageSourcePath, "utf8");
+
+    expect(source).toContain("const appTask = agentChatId ? tasks.find((task) => task.sessionId === agentChatId) ?? null : null;");
+    expect(source).toContain('const route: AppRoutePath = appId ? "/apps" : mainRoute;');
+    expect(source).toContain("...(appId ? { appId } : {})");
   });
 
   it("双击桌宠和右键返回完整模式复用最近可展开 session，避免落到 New Agent", () => {
@@ -935,6 +943,7 @@ function createBus(overrides: Partial<TaskBusValue> = {}): TaskBusValue {
     markTaskRead: () => undefined,
     removeTasksBySessionIds: () => undefined,
     setTasksArchived: () => undefined,
+    setTasksAppIdentities: () => undefined,
     syncAgentConversation: () => undefined,
     syncAgentTaskStatuses: () => undefined,
     ...overrides

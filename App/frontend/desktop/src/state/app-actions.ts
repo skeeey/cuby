@@ -3,6 +3,7 @@ import type {
   AgentSourceView,
   AppBootstrapResponse,
   AppHostSummary,
+  AppIdentityPayload,
   AppSettingsDto,
   OnboardingStateDto,
   PrivacySettingsDto,
@@ -725,13 +726,33 @@ function toErrorMessage(error: unknown): string {
 }
 
 export const appsActions = {
+  /**
+   * The identity the agent should judge app visibility by.
+   *
+   * Derived from the account slice rather than from the backend directly: the
+   * slice is already the renderer's single copy of the session, and every login,
+   * logout, and organization switch funnels through `accountUpdated`.
+   */
+  identityForAccount(account: {
+    userId: string | null;
+    username: string | null;
+    organizationName: string | null;
+  }): AppIdentityPayload {
+    return {
+      signedIn: account.userId != null || account.username != null,
+      username: account.username,
+      organizationName: account.organizationName
+    };
+  },
+
   async loadApps(
     client: Pick<MemmyAgentClient, "listApps">,
-    dispatch: (action: AppAction) => void
+    dispatch: (action: AppAction) => void,
+    identity?: AppIdentityPayload
   ): Promise<void> {
     dispatch(appActions.loadAppsStarted());
     try {
-      const items = await client.listApps();
+      const items = await client.listApps(identity);
       dispatch(appActions.loadAppsSucceeded(items));
     } catch (error) {
       dispatch(appActions.loadAppsFailed(toErrorMessage(error)));

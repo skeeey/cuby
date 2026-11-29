@@ -437,4 +437,100 @@ describe("AppManager", () => {
     await manager.retryApp("demo");
     expect(manager.getStatus("demo")?.state).toBe("ready");
   });
+
+  it("hides an organization-scoped app from another organization", async () => {
+    const connect = vi.fn(async (name: string) => ({
+      name, session: { callTool: vi.fn() }, tools: [{ name: "hello", inputSchema: { type: "object" } }],
+      resources: [], prompts: [], close: vi.fn()
+    }));
+    const manager = new AppManager({
+      entries: [
+        entry("dev-app"),
+        { ...entry("finance", { access: { organizations: ["yeebo"] } }), source: "bundled" },
+      ],
+      roots: { bundled: null, user: "/tmp/user", data: mkdtempSync(path.join(tmpdir(), "cuby-data-")), dev: [] },
+      identity: { signedIn: true, username: "ann", organizationName: "acme" },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect,
+    });
+    await manager.initialize();
+    expect(manager.summaries().map((app) => app.id)).toEqual(["dev-app"]);
+    expect(connect).toHaveBeenCalledTimes(1);
+    await expect(manager.openEntryPoint("finance", {}))
+      .rejects.toThrow("not available for the signed-in account");
+  });
+
+  it("re-evaluates visibility when the organization changes", async () => {
+    const connect = vi.fn(async (name: string) => ({
+      name, session: { callTool: vi.fn() }, tools: [{ name: "hello", inputSchema: { type: "object" } }],
+      resources: [], prompts: [], close: vi.fn()
+    }));
+    const unregister = vi.fn();
+    const manager = new AppManager({
+      entries: [{ ...entry("finance", { access: { organizations: ["yeebo"] } }), source: "bundled" }],
+      roots: { bundled: null, user: "/tmp/user", data: mkdtempSync(path.join(tmpdir(), "cuby-data-")), dev: [] },
+      identity: { signedIn: true, username: "ann", organizationName: "acme" },
+      registerTool: vi.fn(),
+      unregisterTool: unregister,
+      connect,
+    });
+    await manager.initialize();
+    expect(manager.summaries()).toEqual([]);
+    expect(connect).not.toHaveBeenCalled();
+
+    await manager.applyIdentity({ signedIn: true, username: "ann", organizationName: "yeebo" });
+    expect(manager.summaries().map((app) => app.id)).toEqual(["finance"]);
+    expect(connect).toHaveBeenCalledTimes(1);
+
+    await manager.applyIdentity({ signedIn: true, username: "ann", organizationName: "acme" });
+    expect(manager.summaries()).toEqual([]);
+    expect(unregister).toHaveBeenCalledWith("mcp_finance_hello");
+  });
+
+  it("keeps organization-scoped app data under a per-organization directory", async () => {
+    const data = mkdtempSync(path.join(tmpdir(), "cuby-data-"));
+    const seenArgs: string[] = [];
+    const connect = vi.fn(async (name: string, cfg: any) => {
+      seenArgs.push(cfg.args[1]);
+      return { name, session: { callTool: vi.fn() }, tools: [], resources: [], prompts: [], close: vi.fn() };
+    });
+    const manager = new AppManager({
+      entries: [{
+        ...entry("finance", {
+          access: { organizations: ["yeebo"] },
+          server: { scope: "global", transport: "stdio", command: "node", args: ["--data", "${APP_DATA}"] },
+        }),
+        source: "bundled",
+      }],
+      roots: { bundled: null, user: "/tmp/user", data, dev: [] },
+      identity: { signedIn: true, username: "ann", organizationName: "Yeebo" },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect,
+    });
+    await manager.initialize();
+    expect(seenArgs).toEqual([path.join(data, "yeebo", "finance")]);
+  });
+
+  it("does not read a view persisted under another organization", async () => {
+    const data = mkdtempSync(path.join(tmpdir(), "cuby-data-"));
+    const viewId = "11111111-1111-4111-8111-111111111111";
+    const viewDir = path.join(data, "acme", "finance", "views", viewId);
+    mkdirSync(viewDir, { recursive: true });
+    writeFileSync(path.join(viewDir, "result.json"), JSON.stringify({ content: ["acme"] }));
+    const connect = vi.fn(async (name: string) => ({
+      name, session: { callTool: vi.fn() }, tools: [], resources: [], prompts: [], close: vi.fn()
+    }));
+    const manager = new AppManager({
+      entries: [{ ...entry("finance", { access: { organizations: ["yeebo"] } }), source: "bundled" }],
+      roots: { bundled: null, user: "/tmp/user", data, dev: [] },
+      identity: { signedIn: true, username: "ann", organizationName: "yeebo" },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect,
+    });
+    await manager.initialize();
+    await expect(manager.readViewResult("finance", viewId)).resolves.toBeNull();
+  });
 });

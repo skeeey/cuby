@@ -118,6 +118,15 @@ describe("desktop pet window mode", () => {
     expect(appendRendererMode("http://127.0.0.1:5173", "full", { route: "/settings", hash: "pet-avatar" })).toBe("http://127.0.0.1:5173/?memmyMode=full&memmyRoute=%2Fsettings#pet-avatar");
     expect(appendRendererMode("http://127.0.0.1:5173", "full", { route: "/welcome" })).toBe("http://127.0.0.1:5173/?memmyMode=full&memmyRoute=%2Fwelcome");
     expect(appendRendererMode("http://127.0.0.1:5173", "full", { route: "/main", agentChatId: "chat-1" })).toBe("http://127.0.0.1:5173/?memmyMode=full&memmyRoute=%2Fmain&memmyAgentChat=chat-1");
+    expect(appendRendererMode("http://127.0.0.1:5173", "full", { route: "/apps", agentChatId: "chat-1", appId: "example-notes" })).toBe("http://127.0.0.1:5173/?memmyMode=full&memmyRoute=%2Fapps&memmyAgentChat=chat-1&memmyAppId=example-notes");
+  });
+
+  it("accepts an app route target from the pet so its chats open in the app", () => {
+    const source = readFileSync(mainSourcePath, "utf8");
+
+    expect(source).toContain('"/memory-sources", "/settings", "/apps"]');
+    expect(source).toContain('const appId = route === "/apps"');
+    expect(source).toContain("{ route, hash, agentChatId, appId, petIntent }");
   });
 
   it("resolves the boot window mode from the persisted default and last-used mode", () => {

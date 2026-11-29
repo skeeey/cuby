@@ -4,6 +4,7 @@ import {
   RUNTIME_CONTROL_APPS,
   type InboundMessage,
 } from "../core/runtime-messages/events.js";
+import { parseAppIdentity } from "./identity.js";
 import type { AppManager } from "./manager.js";
 
 type Ack = ((result: Record<string, any>) => void) | { resolve?: (result: Record<string, any>) => void } | undefined;
@@ -41,6 +42,14 @@ export async function handleAppHostRuntimeControl(input: {
   try {
     if (action === "list") {
       reply({ ok: true, result: { apps: apps.summaries() } });
+      return true;
+    }
+    if (action === "identity") {
+      // Sent by the desktop after login, logout, or an organization switch. Only
+      // the trusted main process writes this; a renderer cannot reach the control
+      // channel, and a malformed payload degrades to anonymous.
+      await apps.applyIdentity(parseAppIdentity(metadata.identity));
+      reply({ ok: true, result: { identity: apps.getIdentity() } });
       return true;
     }
     if (action === "open") {

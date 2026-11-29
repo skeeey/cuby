@@ -976,6 +976,29 @@ describe("memmy-agent client", () => {
     await expect(client.listApps()).resolves.toEqual([appSummary]);
   });
 
+  it("posts the identity with the app list so the answer matches that account", async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, init });
+      if (url.includes("/webui/bootstrap")) return json(bootstrap);
+      if (url.endsWith("/api/apps")) return json({ apps: [appSummary] });
+      throw new Error(`unexpected request ${url}`);
+    });
+    const client = createMemmyAgentClient({
+      baseUrl: "https://agent.local:28980",
+      clientId: "frontend-test",
+      fetchFn: fetchMock as typeof fetch
+    });
+
+    const identity = { signedIn: true, username: "a@b.c", organizationName: "yeebo" };
+    await expect(client.listApps(identity)).resolves.toEqual([appSummary]);
+
+    const listCall = calls.find((call) => call.url.endsWith("/api/apps"));
+    expect(listCall?.init?.method).toBe("POST");
+    expect(JSON.parse(String(listCall?.init?.body))).toEqual({ identity });
+  });
+
   it("openApp sends apps_open and resolves the returned view", async () => {
     const sockets: FakeSocket[] = [];
     const client = createMemmyAgentClient({

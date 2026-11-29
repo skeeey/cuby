@@ -341,3 +341,28 @@ describe("canUseCloudFeatures", () => {
 function createStateWithIdentity(identityProvider: "memmy_cloud" | "cuberouter") {
   return appReducer(createInitialAppState(), appActions.accountUpdated({ identityProvider }));
 }
+
+describe("apps/loadSucceeded with an open app page", () => {
+  function openFinancePage() {
+    return appReducer(createInitialAppState(), appActions.openAppPage({
+      appId: "finance",
+      bridgeChatId: "chat-1",
+      origin: "entry",
+      view: { viewId: "view-1" } as any
+    }));
+  }
+
+  it("drops the page whose app disappeared from the list", () => {
+    const opened = openFinancePage();
+    expect(opened.navigation.appPage?.appId).toBe("finance");
+
+    const refreshed = appReducer(opened, appActions.loadAppsSucceeded([]));
+    expect(refreshed.navigation.appPage).toBeNull();
+    expect(refreshed.navigation.appPageError).toBeNull();
+  });
+
+  it("keeps the page while the app is still visible", () => {
+    const refreshed = appReducer(openFinancePage(), appActions.loadAppsSucceeded([{ id: "finance" } as any]));
+    expect(refreshed.navigation.appPage?.appId).toBe("finance");
+  });
+});

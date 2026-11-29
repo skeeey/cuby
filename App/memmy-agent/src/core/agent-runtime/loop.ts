@@ -113,6 +113,7 @@ import { handleAppRuntimeControl } from "../../apps/bridge.js";
 import { handleAppHostRuntimeControl } from "../../apps/host-control.js";
 import { appContextRuntimeLines, normalizeWebuiAppContext } from "../../apps/context.js";
 import { AppManager } from "../../apps/manager.js";
+import { readAppIdentityFromEnv } from "../../apps/identity.js";
 import { loadAppRegistry } from "../../apps/registry.js";
 import { resolveAppRoots } from "../../apps/roots.js";
 import { BrowserSessionManager, type BrowserScope } from "./tools/browser.js";
@@ -1149,6 +1150,7 @@ export class AgentLoop {
       this.apps = new AppManager({
         entries,
         roots,
+        identity: readAppIdentityFromEnv(),
         registerTool: (tool) => this.tools.register(tool),
         unregisterTool: (name) => this.tools.unregister(name),
         logger: console,

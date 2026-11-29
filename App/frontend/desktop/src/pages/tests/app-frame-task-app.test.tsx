@@ -43,8 +43,8 @@ describe("TaskRow app action", () => {
     vi.restoreAllMocks();
   });
 
-  it("opens the app from the hover action", async () => {
-    const onOpenInApp = vi.fn();
+  it("opens the wide chat from the hover action of an app task", async () => {
+    const onOpenInChat = vi.fn();
     await act(async () => {
       root.render(
         <I18nProvider language="zh-CN">
@@ -61,7 +61,7 @@ describe("TaskRow app action", () => {
             onConfirmArchive={() => undefined}
             onUnarchive={() => undefined}
             onDeleteArchived={() => undefined}
-            onOpenInApp={onOpenInApp}
+            onOpenInChat={onOpenInChat}
           />
         </I18nProvider>
       );
@@ -72,11 +72,11 @@ describe("TaskRow app action", () => {
       row?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
     });
 
-    const button = container.querySelector('[aria-label="在 app 中打开"]');
+    const button = container.querySelector('[aria-label="在对话中打开"]');
     expect(button).not.toBeNull();
     await act(async () => {
       (button as HTMLButtonElement).click();
     });
-    expect(onOpenInApp).toHaveBeenCalledTimes(1);
+    expect(onOpenInChat).toHaveBeenCalledTimes(1);
   });
 });

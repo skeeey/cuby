@@ -13,6 +13,7 @@ import {
   markTaskReadInSnapshot,
   removeTasksBySessionIdsInSnapshot,
   saveTaskBusSnapshot,
+  setTasksAppIdentitiesInSnapshot,
   setTasksArchivedInSnapshot,
   startNewSessionInSnapshot,
   syncAgentConversationToSnapshot,
@@ -324,6 +325,31 @@ describe("TaskBus snapshot helpers", () => {
 
     expect(snapshot.tasks.find((task) => task.id === archivedTask.id)?.archived).toBeUndefined();
     expect(setTasksArchivedInSnapshot(snapshot, [], true)).toBe(snapshot);
+  });
+
+  it("setTasksAppIdentities 把会话所属的 app 镜像到 Task，取消归属时清掉", () => {
+    const appTask = createTaskRecord({ input: "初见报告", source: "main", sessionId: "chat-app" }, { now: 1000, makeId: nextId(["task-1"]) });
+    const plainTask = createTaskRecord({ input: "普通对话", source: "pet", sessionId: "chat-plain" }, { now: 1100, makeId: nextId(["task-2"]) });
+    let snapshot = addTaskToSnapshot(addTaskToSnapshot(createEmptyTaskBusSnapshot(), plainTask), appTask);
+
+    expect(setTasksAppIdentitiesInSnapshot(snapshot, [])).toBe(snapshot);
+
+    snapshot = setTasksAppIdentitiesInSnapshot(snapshot, [
+      { sessionIds: ["websocket:chat-app"], appId: "example-notes", appName: "Example Notes" }
+    ]);
+
+    const mirrored = snapshot.tasks.find((task) => task.id === appTask.id);
+    expect(mirrored?.appId).toBe("example-notes");
+    expect(mirrored?.appName).toBe("Example Notes");
+    expect(snapshot.tasks.find((task) => task.id === plainTask.id)?.appId).toBeUndefined();
+    expect(setTasksAppIdentitiesInSnapshot(snapshot, [
+      { sessionIds: ["chat-app"], appId: "example-notes", appName: "Example Notes" }
+    ])).toBe(snapshot);
+
+    snapshot = setTasksAppIdentitiesInSnapshot(snapshot, [{ sessionIds: ["chat-app"], appId: null }]);
+
+    expect(snapshot.tasks.find((task) => task.id === appTask.id)?.appId).toBeUndefined();
+    expect(snapshot.tasks.find((task) => task.id === appTask.id)?.appName).toBeUndefined();
   });
 
   it("localStorage 持久化 archived 标记，让归档会话不会在重启后回到桌宠列表", () => {

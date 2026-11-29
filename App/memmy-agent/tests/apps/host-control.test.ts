@@ -39,6 +39,20 @@ it("fails closed for unknown actions and missing apps", async () => {
   expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
 });
 
+it("applies an identity pushed by the desktop", async () => {
+  const ack = vi.fn();
+  const identity = { signedIn: true, username: "ann", organizationName: "yeebo" };
+  const applyIdentity = vi.fn(async () => undefined);
+  const getIdentity = vi.fn(() => identity);
+  const msg = new InboundMessage({
+    channel: "system", chatId: "runtime", content: "apps",
+    metadata: { runtimeControl: "apps", action: "identity", identity, ack },
+  });
+  await handleAppHostRuntimeControl({ apps: { applyIdentity, getIdentity } as any, msg });
+  expect(applyIdentity).toHaveBeenCalledWith(identity);
+  expect(ack).toHaveBeenCalledWith({ ok: true, result: { identity } });
+});
+
 it("ignores other runtime controls", async () => {
   const ack = vi.fn();
   const msg = new InboundMessage({

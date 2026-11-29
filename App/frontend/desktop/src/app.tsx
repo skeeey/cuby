@@ -17,6 +17,7 @@ import {
 } from "./app/agent-runtime-bridge.js";
 import { AppProviders, useApiClients } from "./app/providers.js";
 import { AppRouter } from "./app/router.js";
+import { writePendingAppOpenIntent } from "./app/pending-app-open.js";
 import { UpdateCoordinatorProvider } from "./app/update-coordinator.js";
 import { GithubStarPromptHost } from "./components/github-star-prompt-host.js";
 import { InviteResultToast } from "./components/invite-result-toast.js";
@@ -423,6 +424,14 @@ export function applyMainWindowRouteTarget(
     } else {
       rememberFocusedAgentChat(target.agentChatId);
     }
+  }
+  if (target.route === "/apps" && target.appId) {
+    // The receiving window has no agent connection at this point, so the request
+    // waits for the app frame to open the page and its conversation.
+    writePendingAppOpenIntent(
+      typeof window === "undefined" ? undefined : window.sessionStorage,
+      { appId: target.appId, chatId: target.agentChatId }
+    );
   }
   replaceRouteTargetHash(target.hash);
 

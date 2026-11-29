@@ -3080,6 +3080,61 @@ describe("WebSocketChannel memmy parity cases", () => {
     expect(response?.status).toBe(401);
   });
 
+  it("applies a claimed identity before listing over POST /api/apps", async () => {
+    const bus = new MessageBus();
+    const channel = webuiChannel(bus);
+    channel.apiTokens.set("api-token", Number.POSITIVE_INFINITY);
+    const identity = { signedIn: true, username: "a@b.c", organizationName: "yeebo" };
+
+    const pending = channel.dispatchHttp({}, {
+      path: "/api/apps",
+      headers: { authorization: "Bearer api-token" },
+      body: JSON.stringify({ identity }),
+    });
+
+    const applied = await bus.nextInbound();
+    expect(applied.metadata).toMatchObject({ runtimeControl: "apps", action: "identity", identity });
+    (applied.metadata.ack as any).resolve({ ok: true, result: {} });
+
+    const listed = await bus.nextInbound();
+    expect(listed.metadata).toMatchObject({ runtimeControl: "apps", action: "list" });
+    (listed.metadata.ack as any).resolve({ ok: true, result: { apps: [{ id: "finance" }] } });
+
+    const response = await pending;
+    expect(response?.status).toBe(200);
+    expect(JSON.parse(String(response?.body))).toEqual({ apps: [{ id: "finance" }] });
+  });
+
+  it("fails the list when the identity cannot be applied", async () => {
+    const bus = new MessageBus();
+    const channel = webuiChannel(bus);
+    channel.apiTokens.set("api-token", Number.POSITIVE_INFINITY);
+
+    const pending = channel.dispatchHttp({}, {
+      path: "/api/apps",
+      headers: { authorization: "Bearer api-token" },
+      body: JSON.stringify({ identity: { signedIn: true, organizationName: "yeebo" } }),
+    });
+    const applied = await bus.nextInbound();
+    (applied.metadata.ack as any).resolve({ ok: false, error: "app host is unavailable" });
+
+    const response = await pending;
+    // Not a stale list: answering 200 here would show the previous account's apps.
+    expect(response?.status).toBe(503);
+  });
+
+  it("rejects a malformed app list body without touching the app host", async () => {
+    const channel = webuiChannel(new MessageBus());
+    channel.apiTokens.set("api-token", Number.POSITIVE_INFINITY);
+
+    const response = await channel.dispatchHttp({}, {
+      path: "/api/apps",
+      headers: { authorization: "Bearer api-token" },
+      body: JSON.stringify({ identity: { signedIn: "yes" } }),
+    });
+    expect(response?.status).toBe(400);
+  });
+
   it("opens an app with a hidden bridge chat and writes no transcript", async () => {
     const bus = new MessageBus();
     const channel = webuiChannel(bus);

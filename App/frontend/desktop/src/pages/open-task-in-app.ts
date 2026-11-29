@@ -75,12 +75,32 @@ export function loadTaskChatForPanel(
 }
 
 /**
+ * Decides whether a sidebar task opens in its app instead of the generic chat.
+ *
+ * App-owned chats are opened from the app so the page and its conversation stay
+ * together. A missing app (still loading, or already deleted) cannot render the
+ * page, so those fall back to chat instead of stranding the user on an error.
+ */
+export function shouldOpenTaskInApp(
+  task: Pick<AgentTaskView, "appId">,
+  apps: { status: string; items: Array<{ id: string; state: string }> }
+): boolean {
+  if (!task.appId) return false;
+  const app = apps.items.find((item) => item.id === task.appId);
+  if (app) return app.state !== "disabled";
+  return apps.status !== "ready";
+}
+
+/**
  * Selects/hydrates the chat and opens the app page with the panel intent.
  * History loading is fire-and-forget: its failure must never block the open.
+ *
+ * @returns Whether the app page opened; callers fall back to chat on false.
  */
-export function openTaskInApp(task: AgentTaskView, deps: OpenTaskInAppDeps): void {
+export async function openTaskInApp(task: AgentTaskView, deps: OpenTaskInAppDeps): Promise<boolean> {
   const request = taskOpenInAppRequest(task);
-  if (!request) return;
+  if (!request) return false;
   loadTaskChatForPanel(deps.client, deps.dispatch, task);
-  void appsActions.openApp(deps.connection, deps.dispatch, request);
+  const target = await appsActions.openApp(deps.connection, deps.dispatch, request);
+  return target != null;
 }

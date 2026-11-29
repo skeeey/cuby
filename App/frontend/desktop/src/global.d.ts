@@ -59,10 +59,10 @@ declare global {
       selectEmptyProjectDirectory(): Promise<DesktopProjectDirectorySelection>;
       notifyTaskDone(payload: { title: string; body: string; silent: boolean }): Promise<void>;
       notifyUpdateAvailable(payload: { title: string; body: string; silent: boolean }): Promise<void>;
-      setPetWindow(enabled: boolean, target?: { route?: string; hash?: string; agentChatId?: string; petIntent?: "user" }): Promise<void>;
+      setPetWindow(enabled: boolean, target?: { route?: string; hash?: string; agentChatId?: string; appId?: string; petIntent?: "user" }): Promise<void>;
       hidePetWindow(): Promise<void>;
       onRouteTargetRequest(
-        callback: (target: { route?: string; hash?: string; agentChatId?: string }) => void
+        callback: (target: { route?: string; hash?: string; agentChatId?: string; appId?: string }) => void
       ): () => void;
       setMenuBarIcon(enabled: boolean): Promise<{ enabled: boolean }>;
       onMainWindowActionRequest(

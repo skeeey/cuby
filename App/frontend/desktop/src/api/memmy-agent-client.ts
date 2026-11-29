@@ -10,6 +10,7 @@ import {
   AppHostListResponseSchema,
   AppOpenResultSchema,
   type AppHostSummary,
+  type AppIdentityPayload,
   type AppOpenResult
 } from "@memmy/local-api-contracts";
 import {
@@ -853,7 +854,7 @@ export interface MemmyAgentClient {
   bootstrap(options?: { force?: boolean }): Promise<MemmyAgentBootstrap>;
   getSettings(): Promise<MemmyAgentSettings>;
   listMcpPresets(): Promise<McpPresetsPayload>;
-  listApps(): Promise<AppHostSummary[]>;
+  listApps(identity?: AppIdentityPayload): Promise<AppHostSummary[]>;
   enableMcpPreset(name: string, values?: Record<string, string>): Promise<McpPresetsPayload>;
   removeMcpServer(name: string): Promise<McpPresetsPayload>;
   testMcpServer(name: string): Promise<McpPresetsPayload>;
@@ -1220,8 +1221,22 @@ class HttpMemmyAgentClient implements MemmyAgentClient {
     return this.request("/api/settings/mcp-presets", McpPresetsPayloadSchema);
   }
 
-  async listApps(): Promise<AppHostSummary[]> {
-    const result = await this.request("/api/apps", AppHostListResponseSchema);
+  /**
+   * Lists the apps this account may see.
+   *
+   * Passing an identity makes the call a `POST` so the agent applies it before
+   * answering; the list is the return value of *that* identity, not of whatever
+   * the agent believed a moment ago. The timeout is longer than a plain read
+   * because applying an identity can restart the app host.
+   */
+  async listApps(identity?: AppIdentityPayload): Promise<AppHostSummary[]> {
+    const result = identity
+      ? await this.request("/api/apps", AppHostListResponseSchema, {
+        method: "POST",
+        body: { identity },
+        timeoutMs: 60_000
+      })
+      : await this.request("/api/apps", AppHostListResponseSchema);
     return result.apps;
   }
 

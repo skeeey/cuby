@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AppAccessSchema } from "./app-access.js";
 
 const PLATFORM_KEY_RE = /^(win32|darwin|linux)-(x64|arm64)$/;
 const APP_ID_RE = /^[a-z0-9-]+$/;
@@ -131,6 +132,12 @@ export const AppManifestSchema = z.object({
   engines: z.object({
     cuby: z.string().min(1),
   }).strict(),
+  /**
+   * Who may see this app. Omitted means `["*"]`, so existing packages stay
+   * visible without a change. Enforced by the host, not by the sidebar: a hidden
+   * app is not started and its tools are not registered.
+   */
+  access: AppAccessSchema.optional(),
   server: ServerSchema,
   credentials: z.array(CredentialSchema).optional(),
   ui: UiSchema.optional(),
@@ -172,6 +179,14 @@ export const AppManifestSchema = z.object({
       code: z.ZodIssueCode.custom,
       path: ["capabilities", "workspace"],
       message: "capabilities.workspace requires server.scope to be \"session\"",
+    });
+  }
+  const accessOrganizations = manifest.access?.organizations;
+  if (accessOrganizations?.includes("*") && accessOrganizations.length > 1) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["access", "organizations"],
+      message: "\"*\" already matches every organization; list it alone or name organizations",
     });
   }
 });

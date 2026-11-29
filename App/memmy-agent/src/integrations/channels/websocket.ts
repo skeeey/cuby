@@ -8,13 +8,14 @@ import os from "node:os";
 import path from "node:path";
 import { lookup as lookupMime } from "mime-types";
 import {
+  AppListRequestSchema,
   ModelCapabilitySchema,
   ModelEndpointProtocolSchema,
 } from "@memmy/local-api-contracts";
 import { requestMcpReload } from "../../core/agent-runtime/tools/mcp.js";
 import { normalizeWebuiAppContext } from "../../apps/context.js";
-import { BaseChannel, type ChannelHandleMessageOptions } from "./base.js";
 import { safeAttachmentName } from "./attachment-name.js";
+import { BaseChannel, type ChannelHandleMessageOptions } from "./base.js";
 import {
   INBOUND_META_RUNTIME_CONTROL,
   InboundMessage,
@@ -1459,6 +1460,27 @@ export class WebSocketChannel extends BaseChannel {
 
   async handleAppsList(request: any): Promise<HttpLikeResponse> {
     if (!this.checkApiToken(request)) return httpError(401, "Unauthorized");
+
+    // `GET` reads with whatever identity the agent already believes. `POST` carries
+    // a claimed identity first, in the same round trip as the list, so the sidebar
+    // can never render against the previous identity — that is the state where an
+    // app is still listed but `apps/open` rejects it.
+    const bodyText = requestBodyText(request).trim();
+    if (bodyText) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(bodyText);
+      } catch {
+        return httpError(400, "invalid request body");
+      }
+      const body = AppListRequestSchema.safeParse(parsed);
+      if (!body.success) return httpError(400, "invalid request body");
+      if (body.data.identity !== undefined) {
+        const failure = await this.applyAppIdentity(body.data.identity);
+        if (failure) return httpError(503, failure);
+      }
+    }
+
     const ack = createAppBridgeAck();
     await this.bus.publishInbound(new InboundMessage({
       channel: "system",
@@ -1482,6 +1504,38 @@ export class WebSocketChannel extends BaseChannel {
       return httpError(503, String(result?.error ?? "app host unavailable"));
     }
     return httpJsonResponse(result.result as Record<string, any>);
+  }
+
+  /**
+   * Hands the claimed identity to the app host and waits for it to settle.
+   *
+   * Waiting matters: the host tears down connections that were pinned to the old
+   * identity and starts the newly visible apps. Returning early would let the
+   * caller list a half-torn-down host and render an app set that never existed.
+   * The ceiling is generous because a start can spawn an MCP server.
+   */
+  private async applyAppIdentity(identity: unknown): Promise<string | null> {
+    const ack = createAppBridgeAck();
+    await this.bus.publishInbound(new InboundMessage({
+      channel: "system",
+      chatId: "runtime",
+      senderId: "app-host",
+      content: "apps",
+      metadata: {
+        [INBOUND_META_RUNTIME_CONTROL]: RUNTIME_CONTROL_APPS,
+        action: "identity",
+        [RUNTIME_CONTROL_ACK]: ack,
+        identity,
+      },
+    }));
+    const result = await Promise.race([
+      ack.promise,
+      new Promise<Record<string, any>>((resolve) => {
+        const timer = setTimeout(() => resolve({ ok: false, error: "timed out applying account identity" }), 45_000);
+        timer.unref?.();
+      }),
+    ]);
+    return result?.ok ? null : String(result?.error ?? "app host unavailable");
   }
 
   withSettingsRestartState(payload: Record<string, any>, { section = null }: { section?: string | null } = {}): Record<string, any> {

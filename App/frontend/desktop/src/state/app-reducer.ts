@@ -272,9 +272,24 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           }
         : state;
     case "apps/loadStarted":
-    case "apps/loadSucceeded":
     case "apps/loadFailed":
       return { ...state, apps: appsReducer(state.apps, action) };
+    case "apps/loadSucceeded": {
+      const apps = appsReducer(state.apps, action);
+      const openAppId = state.navigation.appPage?.appId;
+      // An organization switch can remove the app that is currently open. The
+      // agent already refuses its tools and bridge calls; leaving the page up
+      // would render a shell whose every request fails, so drop it here and let
+      // the shell fall back to the app list.
+      if (openAppId && !apps.items.some((item) => item.id === openAppId)) {
+        return {
+          ...state,
+          apps,
+          navigation: { ...state.navigation, appPage: null, appPageError: null }
+        };
+      }
+      return { ...state, apps };
+    }
     case "navigation/openMemoryReference":
       return {
         ...state,

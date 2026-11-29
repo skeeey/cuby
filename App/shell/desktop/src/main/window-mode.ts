@@ -22,6 +22,8 @@ export interface RendererRouteTarget {
   route?: string | null;
   hash?: string | null;
   agentChatId?: string | null;
+  /** Set with route "/apps" to open an app page on the given conversation. */
+  appId?: string | null;
   petIntent?: "user" | null;
 }
 
@@ -271,6 +273,9 @@ export function appendRendererMode(url: string, mode: DesktopWindowMode, target:
   }
   if (target?.agentChatId) {
     parsed.searchParams.set("memmyAgentChat", target.agentChatId);
+  }
+  if (target?.appId) {
+    parsed.searchParams.set("memmyAppId", target.appId);
   }
   if (mode === "pet" && target?.petIntent === "user") {
     parsed.searchParams.set("memmyPetIntent", "user");

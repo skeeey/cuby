@@ -4764,15 +4764,16 @@ function parseRendererRouteTarget(value: unknown): RendererRouteTarget | null {
   }
 
   const record = value as Record<string, unknown>;
-  const route = typeof record.route === "string" && ["/welcome", "/token-detail", "/login", "/api-key", "/api-key-models", "/api-key-optional", "/onboarding", "/main", "/tools", "/memory", "/memory-sources", "/settings"].includes(record.route) ? record.route : null;
+  const route = typeof record.route === "string" && ["/welcome", "/token-detail", "/login", "/api-key", "/api-key-models", "/api-key-optional", "/onboarding", "/main", "/tools", "/memory", "/memory-sources", "/settings", "/apps"].includes(record.route) ? record.route : null;
   const hash = typeof record.hash === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(record.hash) ? record.hash : null;
-  const agentChatId = route === "/main" && typeof record.agentChatId === "string" && /^[A-Za-z0-9_:-]{1,128}$/.test(record.agentChatId) ? record.agentChatId : null;
+  const appId = route === "/apps" && typeof record.appId === "string" && /^[A-Za-z0-9_.:-]{1,96}$/.test(record.appId) ? record.appId : null;
+  const agentChatId = (route === "/main" || (route === "/apps" && appId)) && typeof record.agentChatId === "string" && /^[A-Za-z0-9_:-]{1,128}$/.test(record.agentChatId) ? record.agentChatId : null;
   const petIntent = record.petIntent === "user" ? "user" : null;
-  if (!route && !hash && !agentChatId && !petIntent) {
+  if (!route && !hash && !agentChatId && !appId && !petIntent) {
     return null;
   }
 
-  return { route, hash, agentChatId, petIntent };
+  return { route, hash, agentChatId, appId, petIntent };
 }
 
 /**

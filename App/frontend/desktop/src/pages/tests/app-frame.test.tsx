@@ -12,7 +12,7 @@ import { appActions } from "../../state/app-actions.js";
 import { appReducer, createInitialAppState } from "../../state/app-reducer.js";
 import type { AgentTaskView } from "../../state/agent-chat-slice.js";
 import { mockBootstrap } from "./fixtures/bootstrap.js";
-import { AppFrame, TaskArchiveInlineAction, TaskRow, countProjectTasksToArchive, deriveSidebarPlacement, deriveVisibleSidebarPlacement, groupAgentTasks, groupTasksByTime, resolveSidebarAccountSummary, resolveSidebarContextMenuPlacement, resolveSidebarMenuOverlayStyle, resolveSidebarUpdateAction, resolveTaskAncestorGroupKeys, shouldCreateNewAgentDraft, truncateAccountDisplayText } from "../app-frame.js";
+import { AppFrame, TaskArchiveInlineAction, TaskRow, countProjectTasksToArchive, deriveSidebarPlacement, deriveVisibleSidebarPlacement, groupAgentTasks, groupTasksByTime, resolveSidebarAccountSummary, resolveSidebarContextMenuPlacement, resolveSidebarMenuOverlayStyle, resolveSidebarUpdateAction, resolveHighlightedSessionKey, resolveTaskAncestorGroupKeys, shouldCreateNewAgentDraft, truncateAccountDisplayText } from "../app-frame.js";
 
 describe("AppFrame", () => {
   it("使用原型 MainLayout 的侧栏图标与导航文案", () => {
@@ -357,7 +357,7 @@ describe("AppFrame", () => {
     const removedOpenErrorSetter = "setTaskOpen" + "ErrorKey";
     const removedOpenErrorState = "taskOpen" + "ErrorKey";
 
-    expect(source).toContain('import { MemmyAgentRequestError } from "../api/memmy-agent-client.js";');
+    expect(source).toContain('import { MemmyAgentRequestError, sessionKeyToChatId } from "../api/memmy-agent-client.js";');
     expect(source).toContain("error instanceof MemmyAgentRequestError && error.status === 404");
     expect(source).toContain("dispatch(agentActions.historyOpenMissing(task.sessionKey, chatId, requestId));");
     expect(source).not.toContain("dispatch(agentActions.transientSendFailed(chatId));");
@@ -613,10 +613,12 @@ describe("AppFrame", () => {
     expect(profileTextRule).not.toContain("flex: 0 1 146px;");
   });
 
-  it("only highlights a sidebar session on the main route", () => {
+  it("only highlights the sidebar session it is actually showing", () => {
     const source = readFileSync(resolve(__dirname, "..", "app-frame.tsx"), "utf8");
 
-    expect(source).toContain('const highlightedSessionKey = state.navigation.currentPath === "/main" ? state.agent.currentSessionKey : null;');
+    expect(source).toContain("resolveHighlightedSessionKey(");
+    expect(source).toContain('if (currentPath === "/main") return agent.currentSessionKey;');
+    expect(source).toContain('if (currentPath !== "/apps") return null;');
     expect(source).toContain("currentSessionKey={highlightedSessionKey}");
     expect(source).not.toContain("currentSessionKey={state.agent.currentSessionKey}");
   });
@@ -821,7 +823,7 @@ describe("AppFrame", () => {
   it("syncs main task running state back to pet TaskBus sessions", () => {
     const source = readFileSync(resolve(__dirname, "..", "app-frame.tsx"), "utf8");
 
-    expect(source).toContain("const { setTasksArchived, syncAgentTaskStatuses } = taskBus;");
+    expect(source).toContain("const { setTasksArchived, setTasksAppIdentities, syncAgentTaskStatuses } = taskBus;");
     expect(source).toContain("syncAgentTaskStatuses({");
     expect(source).toContain("sessionIds: [task.chatId, task.sessionKey]");
     expect(source).toContain("isRunning: task.runStartedAt != null");
@@ -1317,6 +1319,29 @@ function newAgentDraftState(overrides: Partial<NewAgentDraftTestState> = {}): Ne
   };
 }
 
+describe("resolveHighlightedSessionKey", () => {
+  const agent = {
+    currentSessionKey: "websocket:chat-live",
+    tasks: [task("chat-app"), task("chat-live")]
+  };
+
+  it("在 /main 下高亮当前会话", () => {
+    expect(resolveHighlightedSessionKey(agent, "/main", null)).toBe("websocket:chat-live");
+  });
+
+  it("在 /apps 下按 app 页的 chatId 点亮对应任务", () => {
+    expect(resolveHighlightedSessionKey(agent, "/apps", { chatId: "chat-app" })).toBe("websocket:chat-app");
+    expect(resolveHighlightedSessionKey(agent, "/apps", { chatId: "websocket:chat-app" })).toBe("websocket:chat-app");
+  });
+
+  it("app 入口页、未知会话和其它页面都不高亮", () => {
+    expect(resolveHighlightedSessionKey(agent, "/apps", null)).toBeNull();
+    expect(resolveHighlightedSessionKey(agent, "/apps", { chatId: undefined })).toBeNull();
+    expect(resolveHighlightedSessionKey(agent, "/apps", { chatId: "chat-gone" })).toBeNull();
+    expect(resolveHighlightedSessionKey(agent, "/settings", { chatId: "chat-app" })).toBeNull();
+  });
+});
+
 describe("TaskRow app origin", () => {
   it("shows the app badge only for app-origin tasks", () => {
     const appTask = task("app-chat", { appId: "example-notes", appName: "Example Notes" });
@@ -1335,7 +1360,7 @@ describe("TaskRow app origin", () => {
           onConfirmArchive={() => undefined}
           onUnarchive={() => undefined}
           onDeleteArchived={() => undefined}
-          onOpenInApp={() => undefined}
+          onOpenInChat={() => undefined}
         />
       </I18nProvider>
     );
@@ -1367,9 +1392,9 @@ describe("TaskRow app origin", () => {
 describe("AppFrame open-in-app wiring", () => {
   it("wires open-in-app through the sidebar task sections", () => {
     const source = readFileSync(resolve(__dirname, "..", "app-frame.tsx"), "utf8");
-    expect(source).toContain("function openTaskInAppFromSidebar(task: AgentTaskView)");
+    expect(source).toContain("async function openTaskFromSidebar(task: AgentTaskView): Promise<void>");
     expect(source).toContain("runOpenTaskInApp(task, { client: clients?.memmyAgent ?? null, connection, dispatch })");
-    expect(source).toContain("onOpenInApp={openTaskInAppFromSidebar}");
+    expect(source).toContain("onOpenInChat={openAgentTask}");
     expect(source).toContain("resolveAppDisplayName={resolveTaskAppDisplayNameForTask}");
   });
 });

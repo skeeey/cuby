@@ -1295,7 +1295,16 @@ export function PetPageView({ bus, mainRoute = "/main", onNavigate, onPetWindowC
 
   const navigateToMain = useCallback((sessionIdOverride?: string) => {
     const agentChatId = mainRoute === "/main" ? sessionIdOverride ?? resolveMainRouteSessionId() : undefined;
-    const target: { route: AppRoutePath; agentChatId?: string } = agentChatId ? { route: mainRoute, agentChatId } : { route: mainRoute };
+    // An app-owned chat belongs to its app: hand the chat id over so the app page
+    // resumes that conversation instead of dropping the user into a blank one.
+    const appTask = agentChatId ? tasks.find((task) => task.sessionId === agentChatId) ?? null : null;
+    const appId = mainRoute === "/main" ? appTask?.appId : undefined;
+    const route: AppRoutePath = appId ? "/apps" : mainRoute;
+    const target: { route: AppRoutePath; agentChatId?: string; appId?: string } = {
+      route,
+      ...(agentChatId ? { agentChatId } : {}),
+      ...(appId ? { appId } : {})
+    };
     rememberFocusSession(target.agentChatId);
     if (typeof window !== "undefined" && window.memmy?.setPetWindow) {
       void window.memmy.setPetWindow(false, target).catch((error: unknown) => {
@@ -1304,8 +1313,8 @@ export function PetPageView({ bus, mainRoute = "/main", onNavigate, onPetWindowC
     } else {
       onPetWindowChange?.(false);
     }
-    onNavigate(mainRoute);
-  }, [mainRoute, onNavigate, onPetWindowChange, resolveMainRouteSessionId]);
+    onNavigate(route);
+  }, [mainRoute, onNavigate, onPetWindowChange, resolveMainRouteSessionId, tasks]);
 
   const navigateToAvatarSettings = useCallback(() => {
     if (typeof window !== "undefined" && window.memmy?.setPetWindow) {
