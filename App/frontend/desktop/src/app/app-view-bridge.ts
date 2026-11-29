@@ -141,7 +141,13 @@ export class AppViewBridge {
             hostCapabilities: {
               ...(this.openLink ? { openLinks: {} } : {}),
               ...(this.downloadFile ? { downloadFile: {} } : {}),
-              ...(this.onOpenChat ? { chatPanel: {} } : {}),
+              // Advertise the panel only when the app could actually use it: the panel
+              // exists for page-layout views, and `ui/open-chat` / `ui/message` still
+              // require `appMessages: "allow"`. Otherwise a probe would report a
+              // capability that throws on use.
+              ...(this.onOpenChat && this.view.capabilities?.appMessages === "allow"
+                ? { chatPanel: {} }
+                : {}),
               serverTools: {},
               serverResources: {},
             },

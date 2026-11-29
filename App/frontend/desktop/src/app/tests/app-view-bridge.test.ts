@@ -152,4 +152,49 @@ describe("AppViewBridge", () => {
     expect(onOpenChat).toHaveBeenCalledWith({ message: "hi" });
     expect(sendMessage).not.toHaveBeenCalled();
   });
+
+  it("advertises chatPanel only when the app may actually open it", async () => {
+    const initialize = async (
+      bridge: AppViewBridge,
+      postMessage: ReturnType<typeof vi.fn>
+    ) => {
+      await bridge.handleMessage({
+        source: (bridge as any).iframeWindow,
+        data: { jsonrpc: "2.0", id: 9, method: "ui/initialize", params: { protocolVersion: "2026-01-26", appCapabilities: {}, appInfo: { name: "demo", version: "1" } } }
+      });
+      return postMessage.mock.calls[0]?.[0];
+    };
+
+    const allowed = makeChatBridge("allow");
+    expect(
+      (await initialize(allowed.bridge, allowed.postMessage)).result.hostCapabilities.chatPanel
+    ).toEqual({});
+
+    // A probe must not report the panel when calling ui/open-chat would throw.
+    const asked = makeChatBridge("ask");
+    expect(
+      (await initialize(asked.bridge, asked.postMessage)).result.hostCapabilities.chatPanel
+    ).toBeUndefined();
+
+    // Inline views have no panel at all, so the capability is absent there too.
+    const postMessage = vi.fn();
+    const inlineBridge = new AppViewBridge({
+      iframe: { contentWindow: { postMessage } },
+      view: {
+        viewId: "v1",
+        appId: "demo",
+        resourceUri: "ui://demo/x",
+        toolName: "hello",
+        title: "Hello",
+        displayMode: "inline",
+        protocol: "mcp-apps/2026-01-26",
+        capabilities: { appMessages: "allow" }
+      },
+      hostContext: () => ({}),
+      transport: { callTool: vi.fn(), readResource: vi.fn(), sendMessage: vi.fn(), readViewResult: vi.fn() }
+    });
+    expect(
+      (await initialize(inlineBridge, postMessage)).result.hostCapabilities.chatPanel
+    ).toBeUndefined();
+  });
 });
