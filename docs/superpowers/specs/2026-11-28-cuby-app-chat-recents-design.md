@@ -4,7 +4,7 @@
 - 状态：Draft（待确认）
 - 关联文档：
   - `docs/superpowers/specs/2026-11-27-cuby-app-entry-points-design.md`
-  - `docs/app-packages.md`
+  - `docs/apps/app-dev-guide.md`
 - 范围：「最近」列表里 **app 来源 chat** 的标记与「在 app 中打开」动作；不改变点击「最近」打开聊天的主行为。
 
 ## 1. 意图与为什么

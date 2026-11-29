@@ -4,7 +4,7 @@
 - 状态：Approved / 已批准（2026-11-27）
 - 关联文档：
   - `docs/superpowers/specs/2026-11-21-cuby-app-packages-design.md`
-  - `docs/app-packages.md`
+  - `docs/apps/app-dev-guide.md`
   - `docs/superpowers/plans/2026-11-22-cuby-app-host-mvp.md`
 - 范围：已集成 app 的侧边栏入口、独立整页 app view、宿主 AI 对话面板、聊天内嵌卡片与整页互跳；不包含去掉 iframe、独立窗口、运行时安装/签名、app 自建的 chat API
 
