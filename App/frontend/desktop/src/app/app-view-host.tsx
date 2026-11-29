@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentAppView } from "../state/agent-tool-traces.js";
-import { cubyHostContext, detectCubyLocale, detectCubyTheme, injectAppCsp, watchCubyTheme } from "./app-theme.js";
+import { appViewContainer, cubyHostContext, detectCubyLocale, detectCubyTheme, injectAppCsp, watchCubyTheme } from "./app-theme.js";
 import { AppViewBridge } from "./app-view-bridge.js";
 import type { AppBridgeTransport } from "./app-view-types.js";
 import { AppViewFrame } from "./app-view-frame.js";
@@ -31,20 +31,36 @@ export function measureAppFrame(iframe: HTMLIFrameElement | null): AppFrameSize 
   return { width: Math.round(rect.width), height: Math.round(rect.height) };
 }
 
+/**
+ * The room an app view has, reported to the app as `containerDimensions`.
+ *
+ * Two layouts need measuring, not a budget. A page fills the page area, which is
+ * neither the window (the host keeps the title-bar strip clear and may dock the
+ * chat panel beside the frame) nor the chat budget, so it reports its own
+ * measured box. A card expanded to fullscreen sits in a fixed overlay, which is
+ * then the frame's offset parent, and `appViewContainer` derives its width and
+ * the height left below the frame's top edge. A collapsed card keeps the fixed
+ * chat budget.
+ */
 function hostContextFor(
   displayMode: "inline" | "fullscreen",
   layout: "inline" | "page" = "inline",
-  frame: AppFrameSize | null = null,
+  iframe: HTMLIFrameElement | null = null,
 ): Record<string, unknown> {
   const page = layout === "page";
+  const mode = page ? "fullscreen" : displayMode;
+  const measured = page ? measureAppFrame(iframe) : null;
+  const overlay = mode === "fullscreen" ? iframe?.offsetParent ?? null : null;
   return cubyHostContext({
-    displayMode: page ? "fullscreen" : displayMode,
-    container: page
-      ? frame ?? {
-          width: typeof window !== "undefined" ? window.innerWidth : 1200,
-          height: typeof window !== "undefined" ? window.innerHeight : 800,
-        }
-      : { width: 800, maxHeight: 640 },
+    displayMode: mode,
+    container: measured
+      ?? appViewContainer({
+        displayMode: mode,
+        frame: iframe,
+        overlayPaddingBottom: overlay
+          ? Number.parseFloat(getComputedStyle(overlay).paddingBottom) || 0
+          : 0,
+      }),
     locale: detectCubyLocale(),
     theme: detectCubyTheme(),
   });
@@ -103,7 +119,7 @@ export function AppViewHost(props: {
   onModelContextRef.current = props.onModelContext;
 
   const currentHostContext = (mode: "inline" | "fullscreen"): Record<string, unknown> =>
-    hostContextFor(mode, layout, measureAppFrame(iframeRef.current));
+    hostContextFor(mode, layout, iframeRef.current);
 
   // Same notification pair the host sends at mount: a tool result produced
   // outside this frame is still "this app's tool ran, here is the result".
@@ -254,6 +270,16 @@ export function AppViewHost(props: {
   useEffect(() => {
     if (!frame) return;
     bridgeRef.current?.sendHostContextChanged(currentHostContext(displayMode));
+  }, [displayMode, frame, props.layout]);
+
+  useEffect(() => {
+    if (!frame || displayMode !== "fullscreen") return;
+    // The expanded view follows the window: tell the page when its room changes.
+    const onResize = () => {
+      bridgeRef.current?.sendHostContextChanged(currentHostContext("fullscreen"));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
   }, [displayMode, frame, props.layout]);
 
   useEffect(() => {
