@@ -298,6 +298,12 @@ The host also sends `ui/notifications/host-context-changed` when theme,
 display mode, or size changes. The app can send
 `ui/notifications/size-changed` and `ui/notifications/request-teardown`.
 
+`hostCapabilities` lists only what this view can actually use: `openLinks` and
+`downloadFile` appear when the host wired those handlers, `chatPanel` only for
+full-page apps that declared `appMessages: "allow"`, and `serverTools` /
+`serverResources` are always present. Treat a missing key as "not available"
+and degrade instead of calling it.
+
 ### Host methods
 
 | Method | Behavior |
@@ -306,7 +312,7 @@ display mode, or size changes. The app can send
 | `tools/call` | forwarded to this app's MCP server; restricted to `appToolCalls` |
 | `resources/read` | forwarded to this app's MCP server |
 | `ui/message` | enters the chat when `appMessages: "allow"`; rate limited (10/min/view) |
-| `ui/open-chat` | Cuby extension: opens the host AI chat panel when `appMessages: "allow"`; an optional `message` is sent as an app message. The app does not receive the assistant reply. |
+| `ui/open-chat` | Cuby extension, full-page apps only: opens the host AI chat panel when `appMessages: "allow"`; an optional `message` is sent as an app message. Check `hostCapabilities.chatPanel` first. The app does not receive the assistant reply. |
 | `ui/open-link` | requires `capabilities.openLinks`; asks for confirmation |
 | `ui/download-file` | requires `capabilities.downloads`; native save dialog |
 | `ui/request-display-mode` | `inline` / `fullscreen` |
@@ -319,6 +325,17 @@ tokens), `displayMode`, `availableDisplayModes`, `containerDimensions`,
 `locale`, `timeZone`, `platform: "desktop"`, `deviceCapabilities`, and
 `safeAreaInsets`. Apply `styles.variables` to your document root; do not hardcode
 Cuby colors.
+
+`safeAreaInsets` is **reserved and always reports `0` on every edge** in v1. The
+host reserves the top strip of the window for itself — the Windows caption
+buttons, the macOS traffic lights, and the drag region — and starts the app frame
+below it, so no part of your frame is covered and there is nothing for you to
+avoid. Do not add title-bar padding of your own.
+
+`containerDimensions` describes the frame the app actually gets, not the window:
+it shrinks when the host docks the AI chat panel beside the app, and it is
+re-published through `host-context-changed` when that frame is resized. Lay out
+against it instead of assuming the full window.
 
 ### CSP and network
 
@@ -427,6 +444,8 @@ The build:
 | `app 宿主不可用` / App host unavailable | the chat has no live WebSocket connection or the agent does not expose `app_bridge` |
 | Blank iframe | `resources/read` returns `text/html;profile=mcp-app`; `ui/initialize` handshake; CSP blocks a network request |
 | `ui/message` rejected | `appMessages` is not `"allow"`, empty content, or the 10/min limit was hit |
+| `chat panel is not allowed` | the app called `ui/open-chat` / `ui/message` in a page without `capabilities.appMessages: "allow"` |
+| `chat panel is unavailable` | the view was not rendered as a full page; only `layout: "page"` gets the panel, and inline views must use `ui/message`'s normal chat path |
 | `ui/open-link` / download rejected | declare `capabilities.openLinks` / `capabilities.downloads` |
 | Oversized result not visible | check `${APP_DATA}/views/<viewId>/result.json`; the host restores it via `view/result` |
 | Session state split across chats | use `scope: "session"`; do not share state in a `global` server |
@@ -450,8 +469,10 @@ panel; a visible status surface is planned with entry points.
 
 An app with `ui.resources` appears in the desktop's left sidebar. Clicking it
 runs the first `surface: "home"` entry point (or opens `ui.defaultResourceUri`)
-and renders the app as a **standalone full page**. This path does not start a
-model turn, does not create a visible chat, and does not write a chat
+and renders the app as a **standalone full page**. The host positions the app
+frame, including the strip the platform's window chrome occupies, so an app can
+paint edge to edge without colliding with native controls. This path does not
+start a model turn, does not create a visible chat, and does not write a chat
 transcript. The page uses a hidden bridge chat internally for
 `tools/call` / `resources/read`; the app does not see that chat.
 
@@ -469,9 +490,36 @@ transcript. The page uses a hidden bridge chat internally for
 When the app declares `capabilities.appMessages: "allow"`, the app can call
 `ui/open-chat` (optionally with `{ message }`) to open the host's chat panel.
 `ui/message` in a full-page app also opens the panel and sends the message.
-The host creates a visible chat only when the panel opens; app messages are
-marked with provenance and rate limited. The app does not receive the
-assistant's reply, and v1 has no `chat/send` or `chat/subscribe` API.
+
+The panel itself is host UI, not app UI: the app cannot style it, size it, or
+read from it. It docks to the right of the app frame, so `containerDimensions`
+narrows while it is open. It is user-resizable between 260 and 900 CSS pixels
+(default 420) and remembers that width across restarts. None of this reaches into
+the app's own document.
+
+Availability is not universal, so probe rather than assume:
+
+- **Full-page apps only.** A UI rendered inline in a chat has no panel, and
+  `hostCapabilities.chatPanel` is absent there.
+- **`appMessages: "allow"` is also required.** `ui/initialize` advertises
+  `chatPanel` only when the app can actually use it; otherwise a probe would
+  report a capability that throws on use.
+
+Calling `ui/open-chat` (or `ui/message` in a page) without those conditions fails
+with `chat panel is not allowed` (missing `appMessages: "allow"`) or
+`chat panel is unavailable` (no panel in this layout).
+
+The panel conversation is a normal chat with app provenance:
+
+- The host creates a visible chat only when the panel opens; app messages are
+  marked with provenance and rate limited. The app does not receive the
+  assistant's reply, and v1 has no `chat/send` or `chat/subscribe` API.
+- That chat appears in the sidebar's recent list, labelled with the app's name
+  and an app badge, and it survives leaving the app page. Clicking the row opens
+  the chat like any other task. The row's "Open in app" action returns to the app
+  page with the same chat restored in the panel, history included, so a
+  conversation that started in the app can be resumed there later. If the app
+  page fails to open, the action can be retried without losing the chat.
 
 ## Not in v1
 
