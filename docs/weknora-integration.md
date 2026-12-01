@@ -22,8 +22,8 @@ weknora:
 **未配置 = 关闭。** 满足以下任一条件时集成关闭：
 
 - 没有 `weknora` 段，或 `baseUrl` 为空；
-- 配置文件不存在或不可读（按关闭处理，不报错）；
-- `enabled: false`。
+- 配置文件不存在（按关闭处理，不报错）；
+- `enabled: false`（优先于 `baseUrl` 校验：即使同时写了非法 `baseUrl`，也按关闭处理而不是报错）。
 
 关闭时：
 
@@ -35,7 +35,8 @@ weknora:
 
 - 配置在每次 link 时重新读取（登录、启动、手动 relink）；修改 `baseUrl` 后重新登录或调用 relink 即可生效。
 - `weknora` 这个 MCP server 名称由集成独占；手工写的同名配置会被覆盖或删除。
-- `baseUrl` 不是 http/https 时不会静默关闭，而是在状态 `lastError.message` 中报告 `weknora.baseUrl must be an http(s) URL`。
+- `baseUrl` 不是 http/https 时不会静默关闭，而是在状态 `lastError.message` 中报告 `weknora.baseUrl must be an http(s) URL`，并保留已有的凭据和 MCP 配置。
+- 配置文件存在但不可读（权限错误等）或 YAML 非法时，也不会当成“未配置”：link 会在 `lastError` 中报告错误，保留已有的凭据和 MCP 配置，不执行清理。
 
 ### 1.1 启用与回滚（cuby 侧）
 
@@ -62,9 +63,9 @@ cuby 只是调用方，WeKnora 侧必须先满足（详见 WeKnora 仓库 `inter
 | cuberouter 注册/登录成功 | fire-and-forget 调用 link，登录响应不等待 WeKnora；link 失败不影响登录。 |
 | cuby 启动 | 启动流程在写完其它 MCP 配置后后台调用 link；没有登录态时只记录 `lastError`，不影响启动。 |
 | `POST /api/weknora/relink` | 重新执行一次 link，并返回最新状态。 |
-| 登出 `POST /api/account/logout` | 清理当前账号的 WeKnora 凭据；删除 `tools.mcpServers.weknora`（存在时）并 reload。 |
+| 登出 `POST /api/account/logout` | 先中止并等待进行中的 link（其结果不会再写入任何状态），再清理当前账号的 WeKnora 凭据；删除 `tools.mcpServers.weknora`（存在时）并 reload。 |
 
-多个触发同时发生（例如启动和登录）时只会执行一次 exchange。
+多个触发同时发生（例如启动和登录）时只会执行一次 exchange。登出会让进行中的 link 立即失效：即使 exchange 响应晚到，也不会再写入凭据、MCP 配置或状态；切换到另一个账号登录时同样不会复用上一个账号的 in-flight link。
 
 ### 2.2 交换与凭据
 
@@ -181,8 +182,8 @@ curl -sS -X POST "$BASE/api/weknora/relink" -H "x-cuby-local-token: $TOKEN"
 
 | 场景 | 行为 |
 | --- | --- |
-| 硬性无权错误（`ORG_NOT_ALLOWED` / `ORG_NOT_MEMBER` / `ORG_INACTIVE` / `MCP_ENDPOINT_DISABLED`） | 记录 `lastError`；清掉当前账号的 WeKnora 凭据、删除 `tools.mcpServers.weknora`（存在时）并 reload，避免残留失效的长期 token。 |
-| 瞬时错误（网络、超时、5xx、非 JSON、`CUBEROUTER_UNAVAILABLE`） | 保留已有凭据和 MCP 配置，只记录 `lastError`；状态只反映本次失败（`linked: false`，组织/租户/endpoint/`linkedAt` 不出现）；下次登录/启动/relink 重试。 |
+| 硬性无权错误（`ORG_NOT_ALLOWED` / `ORG_NOT_MEMBER` / `ORG_INACTIVE` / `MCP_ENDPOINT_DISABLED` / `CUBEROUTER_USER_DISABLED`） | 记录 `lastError`；清掉当前账号的 WeKnora 凭据、删除 `tools.mcpServers.weknora`（存在时）并 reload，避免残留失效的长期 token。cuberouter 账号被禁用属于这一类：不可能恢复成功。 |
+| 瞬时错误（网络、超时、5xx、非 JSON、`CUBEROUTER_UNAVAILABLE` 等其它 WeKnora code） | 保留已有凭据和 MCP 配置，只记录 `lastError`（WeKnora 返回的 code 会保留在 `lastError.code`，没有 code 时只有 `message`）；状态只反映本次失败（`linked: false`，组织/租户/endpoint/`linkedAt` 不出现）；下次登录/启动/relink 重试。 |
 | agent reload 失败 | 配置已写；`requiresRestart: true`。 |
 | 没有 cuberouter 登录态 | 只记录 `lastError`（例如“尚未登录 cuberouter 账号”）；登录后自动重试。 |
 
@@ -207,12 +208,13 @@ curl -sS -X POST "$BASE/api/weknora/relink" -H "x-cuby-local-token: $TOKEN"
 
 先看 `GET /api/weknora/status` 的 `lastError`，再看 cuby backend 日志里带 `[weknora]` 前缀的行（日志不会打印 token）。
 
-`lastError.code` 只在错误对象自带 code 时出现：
+`lastError.code` 在错误对象自带 code 时出现：
 
-- 四个硬性 WeKnora code（同时触发清理）：`ORG_NOT_ALLOWED`、`ORG_NOT_MEMBER`、`ORG_INACTIVE`、`MCP_ENDPOINT_DISABLED`；
+- 五个硬性 WeKnora code（同时触发清理）：`ORG_NOT_ALLOWED`、`ORG_NOT_MEMBER`、`ORG_INACTIVE`、`MCP_ENDPOINT_DISABLED`、`CUBEROUTER_USER_DISABLED`；
+- 其它 WeKnora 返回的 code（如 `CUBEROUTER_UNAVAILABLE`、`CUBEROUTER_TOKEN_INVALID`、`ORG_REQUIRED`、`INVALID_REQUEST`、`INTERNAL_ERROR`）也会保留在 `lastError.code`，同时 `lastError.message` 是 WeKnora 返回的人类可读消息；这些都不触发清理，按瞬时错误保留旧配置；
 - cuby 本地/上下文 code：`invalid_org`（组织 id 非法）、`invalid_argument`（例如未登录）、`unauthorized`（cuberouter 会话过期）、`cuberouter_unavailable`、`internal`。`readLinkContext` 抛出的 cuberouter 原始 `rejected`/`session_expired` 会分别映射为 `invalid_argument`/`unauthorized`；
 - 底层 fetch 异常可能带实现相关的数字 code：`AbortSignal.timeout` 触发的超时是 DOMException `TimeoutError`，`lastError.code` 为 `"23"`；这类 code 没有业务含义，按 `message` 处理；
-- 其它 WeKnora 非硬性 code（如 `CUBEROUTER_UNAVAILABLE`、`CUBEROUTER_TOKEN_INVALID`、`ORG_REQUIRED`）只出现在 `lastError.message`，`lastError.code` 为空。
+- 只有错误对象没有 code 时（例如非 JSON 响应、普通网络错误）`lastError.code` 才为空，信息在 `lastError.message`。
 
 | code / 现象 | 出现在 `lastError.code`？ | 含义 | 处理 |
 | --- | --- | --- | --- |
@@ -220,16 +222,17 @@ curl -sS -X POST "$BASE/api/weknora/relink" -H "x-cuby-local-token: $TOKEN"
 | `ORG_NOT_MEMBER` | 是（硬性，触发清理） | 账号不在该组织，或已被移出。 | 在 cuberouter 侧确认组织成员关系；恢复后重新登录或 relink。cuby 会清掉旧凭据和 MCP 配置。 |
 | `ORG_INACTIVE` | 是（硬性，触发清理） | 组织被禁用或解散。 | 联系 WeKnora 管理员恢复组织；cuby 会清掉旧凭据和 MCP 配置。 |
 | `MCP_ENDPOINT_DISABLED` | 是（硬性，触发清理） | WeKnora 管理员禁用了该用户的 MCP endpoint。 | 让管理员恢复或重建 endpoint；cuby 会清掉旧凭据和 MCP 配置。 |
+| `CUBEROUTER_USER_DISABLED` | 是（硬性，触发清理） | cuberouter 账号被禁用，WeKnora 拒绝交换。 | 在 cuberouter 侧恢复账号后重新登录；cuby 会清掉旧凭据和 MCP 配置。 |
 | `invalid_org` | 是（本地） | cuberouter 返回的组织 id 不是正整数。 | 检查 cuberouter 组织数据或重新登录；relink 重试。 |
 | `invalid_argument` / `unauthorized` | 是（本地，由 link context 映射） | 未登录 cuberouter、会话过期、cuberouter 拒绝请求等；cuberouter 原始 `rejected`/`session_expired` 会分别映射为 `invalid_argument`/`unauthorized`。 | 重新登录 cuberouter 后 relink。 |
 | `cuberouter_unavailable` / `internal` | 是（本地） | link 读取 cuberouter 上下文失败（不可达或未知错误）；属于瞬时错误。 | 检查 cuberouter 连通性；保留原配置，稍后 relink。 |
-| `CUBEROUTER_UNAVAILABLE`（WeKnora 返回 502） | 否，只在 `message` | WeKnora 访问不到 cuberouter 节点（DNS/TLS/代理/出站问题）。 | 在 WeKnora 主机上检查到 cuberouter 节点的网络。这是瞬时错误，cuby 保留原配置，恢复后下次登录/启动/relink 自动重试。 |
-| `CUBEROUTER_TOKEN_INVALID` | 否，只在 `message` | cuberouter access token 失效（约 15 分钟有效）。 | 重新登录 cuberouter；cuby 下次 link 会用新会话重试。 |
-| `ORG_REQUIRED` | 否，只在 `message` | 没有组织时进入个人空间，但 WeKnora 关闭了个人空间（`personal_enabled: false`）。 | 让账号加入被准入的组织，或让 WeKnora 打开个人空间。 |
+| `CUBEROUTER_UNAVAILABLE`（WeKnora 返回 502） | 是（瞬时，保留旧配置） | WeKnora 访问不到 cuberouter 节点（DNS/TLS/代理/出站问题）。 | 在 WeKnora 主机上检查到 cuberouter 节点的网络。这是瞬时错误，cuby 保留原配置，恢复后下次登录/启动/relink 自动重试。 |
+| `CUBEROUTER_TOKEN_INVALID` | 是（瞬时，保留旧配置） | cuberouter access token 失效（约 15 分钟有效）。 | 重新登录 cuberouter；cuby 下次 link 会用新会话重试。 |
+| `ORG_REQUIRED` | 是（瞬时，保留旧配置） | 没有组织时进入个人空间，但 WeKnora 关闭了个人空间（`personal_enabled: false`）。 | 让账号加入被准入的组织，或让 WeKnora 打开个人空间。 |
 | 网络错误 / 超时 / 5xx（无业务 code） | 通常否；超时为底层 `"23"` | cuby 访问不到 WeKnora，或 WeKnora 暂时不可用。 | 检查 `weknora.baseUrl`、网络和 WeKnora 服务状态；保留原配置，稍后 relink。 |
 | MCP 调用返回 401 | —（agent 侧现象，不改变 status） | MCP token 已失效：被 rotate、endpoint 被删除，或多设备互相覆盖。 | **先登出再登录**：登出会清掉本地凭据，下一次 exchange 不带 `mcp_endpoint_id`，WeKnora 会 rotate 并返回新 token。仅调用 relink 通常无效——baseUrl 未变时它会带上已存的 `mcp_endpoint_id`，WeKnora 对已存在的 endpoint 不返回新 token，cuby 会复用已存的失效 token，状态仍可能是 `linked: true`；relink 只对 endpoint 已被删除/重建的情况有效。 |
 | `requiresRestart: true` | —（状态字段） | `tools.mcpServers.weknora` 已写入，但 agent 热加载失败/不可用。 | 重启 cuby/agent；确认主配置文件里已有该 server。 |
-| `configured: false` 但已配置 | — | 配置文件不是 cuby 正在用的那个，或 `enabled: false`，或 `baseUrl` 为空，或文件不可读。 | 检查主配置文件与启动时的 `CUBY_CONFIG`。 |
+| `configured: false` 但已配置 | — | 配置文件不是 cuby 正在用的那个，或 `enabled: false`，或 `baseUrl` 为空。文件不可读或 YAML 非法会记录 `lastError`，不会变成“未配置”。 | 检查主配置文件与启动时的 `CUBY_CONFIG`。 |
 | `lastError.message` 为 `weknora.baseUrl must be an http(s) URL` | 否 | `baseUrl` 不是合法的 http/https URL。 | 修正配置后 relink。 |
 | 启动时 `尚未登录 cuberouter 账号` | 是（本地 `invalid_argument`） | 启动 link 时还没有登录态。 | 正常现象；登录后会自动 link。 |
 

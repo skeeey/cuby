@@ -646,4 +646,35 @@ describe("weknora credential", () => {
     expect(store.repositories.accountSession.getWeKnoraCredential()).toBeNull();
     store.close();
   });
+
+  it("treats a partial blob as absent", () => {
+    tempDir = mkdtempSync(join(tmpdir(), "memmy-account-session-"));
+    const store = createAppStateStore({ databasePath: join(tempDir, "app.sqlite") });
+    upsertAccount(store, "7", "cuberouter:7", "jwt-a");
+
+    store.secretStore.set(
+      "account:cuberouter:7:weknora-credential",
+      JSON.stringify({
+        baseUrl: "https://weknora.example.com",
+        accessToken: "wk-token",
+        accessExpiresAt: 4_102_444_800
+      }),
+      { uuid: "cuberouter:7", purpose: "weknora_credential" }
+    );
+
+    expect(store.repositories.accountSession.getWeKnoraCredential()).toBeNull();
+    store.close();
+  });
+
+  it("accepts the service-written shape with empty MCP fields", () => {
+    tempDir = mkdtempSync(join(tmpdir(), "memmy-account-session-"));
+    const store = createAppStateStore({ databasePath: join(tempDir, "app.sqlite") });
+    upsertAccount(store, "7", "cuberouter:7", "jwt-a");
+
+    const withoutMcp = { ...state, mcpEndpointId: "", mcpToken: "" };
+    store.repositories.accountSession.setWeKnoraCredential(withoutMcp);
+
+    expect(store.repositories.accountSession.getWeKnoraCredential()).toEqual(withoutMcp);
+    store.close();
+  });
 });

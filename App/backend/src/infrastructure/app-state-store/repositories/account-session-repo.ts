@@ -20,6 +20,8 @@ export interface AccountSessionRepository {
   getAuthChannelByCloudUuid(cloudUuid: string): AccountChannel | null;
   /** Reads get cloud uuid. */
   getCloudUuid(): string | null;
+  /** Reads the stable uuid of the active account (the key account-scoped secrets use). */
+  getActiveAccountUuid(): string | null;
   /**
    * Reads the renewable cuberouter credential. Null for an account that logged in before this
    * existed, or for a non-cuberouter session; both callers fall back to the cloud uuid.
@@ -151,6 +153,10 @@ export function createAccountSessionRepository(db: DatabaseSync, secretStore: Se
 
     getCloudUuid() {
       return getCloudUuidFromRow(secretStore, getActiveAccountRow(db));
+    },
+
+    getActiveAccountUuid() {
+      return getActiveAccountUuid(db);
     },
 
     getCuberouterCredential() {
@@ -709,17 +715,23 @@ function parseWeKnoraCredential(raw: string): WeKnoraCredentialState | null {
     return null;
   }
 
+  // The service always writes every key (empty strings for an absent MCP endpoint/token);
+  // a blob missing one is from an unknown writer and must not be treated as usable.
   if (typeof parsed?.baseUrl !== "string" || !parsed.baseUrl) return null;
   if (typeof parsed.accessToken !== "string" || !parsed.accessToken) return null;
   if (typeof parsed.accessExpiresAt !== "number" || !Number.isFinite(parsed.accessExpiresAt)) return null;
+  if (typeof parsed.tenantId !== "number" || !Number.isFinite(parsed.tenantId)) return null;
+  if (typeof parsed.tenantName !== "string") return null;
+  if (typeof parsed.mcpEndpointId !== "string") return null;
+  if (typeof parsed.mcpToken !== "string") return null;
 
   return {
     baseUrl: parsed.baseUrl,
     accessToken: parsed.accessToken,
     accessExpiresAt: parsed.accessExpiresAt,
-    tenantId: typeof parsed.tenantId === "number" && Number.isFinite(parsed.tenantId) ? parsed.tenantId : 0,
-    tenantName: typeof parsed.tenantName === "string" ? parsed.tenantName : "",
-    mcpEndpointId: typeof parsed.mcpEndpointId === "string" ? parsed.mcpEndpointId : "",
-    mcpToken: typeof parsed.mcpToken === "string" ? parsed.mcpToken : ""
+    tenantId: parsed.tenantId,
+    tenantName: parsed.tenantName,
+    mcpEndpointId: parsed.mcpEndpointId,
+    mcpToken: parsed.mcpToken
   };
 }

@@ -29,17 +29,16 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function successBody(overrides: { mcp?: unknown } = {}): Record<string, unknown> {
-  return {
-    success: true,
-    data: {
-      access_token: "wk-token",
-      expires_at: 4_102_444_800,
-      tenant: { id: 2, name: "yeebo" },
-      mcp: { endpoint_id: "ep-1", url_path: "/mcp/ep-1", token: "mcp-token" },
-      ...overrides
-    }
+function successBody(overrides: { mcp?: unknown; data?: Record<string, unknown> } = {}): Record<string, unknown> {
+  const data: Record<string, unknown> = {
+    access_token: "wk-token",
+    expires_at: 4_102_444_800,
+    tenant: { id: 2, name: "yeebo" },
+    mcp: { endpoint_id: "ep-1", url_path: "/mcp/ep-1", token: "mcp-token" },
+    ...overrides.data
   };
+  if ("mcp" in overrides) data.mcp = overrides.mcp;
+  return { success: true, data };
 }
 
 const STORED_CREDENTIAL: WeKnoraCredentialState = {
@@ -52,9 +51,17 @@ const STORED_CREDENTIAL: WeKnoraCredentialState = {
   mcpToken: "old-mcp"
 };
 
-function fakeCredentialRepo(initial: WeKnoraCredentialState | null = null) {
+function fakeCredentialRepo(
+  initial: WeKnoraCredentialState | null = null,
+  initialAccountUuid: string | null = "account-a"
+) {
   let state = initial;
+  let accountUuid = initialAccountUuid;
   return {
+    getActiveAccountUuid: vi.fn(() => accountUuid),
+    setActiveAccount(next: string | null) {
+      accountUuid = next;
+    },
     getWeKnoraCredential: vi.fn(() => state),
     setWeKnoraCredential: vi.fn((next: WeKnoraCredentialState) => {
       state = next;
@@ -70,6 +77,7 @@ function createHarness(
   overrides: {
     config?: string;
     credential?: WeKnoraCredentialState | null;
+    accountUuid?: string | null;
     linkContext?: CreateWeKnoraIntegrationOptions["linkContext"];
     fetchImpl?: CreateWeKnoraIntegrationOptions["fetchImpl"];
     removeResult?: boolean;
@@ -85,7 +93,7 @@ function createHarness(
       async () => overrides.reloadResult ?? { ok: true, message: "reloaded", requires_restart: false }
     )
   };
-  const repo = fakeCredentialRepo(overrides.credential ?? null);
+  const repo = fakeCredentialRepo(overrides.credential ?? null, overrides.accountUuid ?? "account-a");
   const linkContext = vi.fn(
     overrides.linkContext ??
       (async () => ({
@@ -291,5 +299,240 @@ describe("WeKnora integration service", () => {
 
     expect(harness.fetchImpl).toHaveBeenCalledTimes(1);
     expect(a).toEqual(b);
+  });
+
+  it("clears the credential and MCP config on disconnect", async () => {
+    const harness = createHarness({ credential: STORED_CREDENTIAL });
+
+    await harness.service.disconnect();
+
+    expect(harness.repo.clearWeKnoraCredential).toHaveBeenCalledTimes(1);
+    expect(harness.configWriter.removeMcpServerConfig).toHaveBeenCalledWith("weknora");
+    expect(harness.adminClient.reloadMcpConfig).toHaveBeenCalledTimes(1);
+    expect(harness.service.status()).toMatchObject({ linked: false });
+  });
+
+  it("reports an invalid organization id without calling WeKnora", async () => {
+    const harness = createHarness({
+      linkContext: async () => ({
+        nodeId: "hk",
+        accessToken: "cr-token",
+        organizations: [{ id: "not-a-number", name: "bad" }]
+      })
+    });
+
+    const status = await harness.service.link();
+
+    expect(harness.fetchImpl).not.toHaveBeenCalled();
+    expect(status.lastError).toMatchObject({ code: "invalid_org" });
+    expect(harness.repo.clearWeKnoraCredential).not.toHaveBeenCalled();
+    expect(harness.configWriter.removeMcpServerConfig).not.toHaveBeenCalled();
+  });
+
+  it("links without writing an MCP config when the response has no endpoint", async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse(
+        successBody({
+          mcp: undefined,
+          data: {
+            access_token: "wk-token",
+            expires_at: 4_102_444_800,
+            tenant: { id: 2, name: "yeebo" }
+          }
+        })
+      )
+    );
+    const harness = createHarness({ fetchImpl });
+
+    const status = await harness.service.link();
+
+    expect(status).toMatchObject({ configured: true, linked: true });
+    expect(status.mcpEndpointId).toBeUndefined();
+    expect(harness.repo.setWeKnoraCredential).toHaveBeenCalledWith(
+      expect.objectContaining({ mcpEndpointId: "", mcpToken: "" })
+    );
+    expect(harness.configWriter.patchMcpServerConfig).not.toHaveBeenCalled();
+    expect(harness.adminClient.reloadMcpConfig).not.toHaveBeenCalled();
+  });
+
+  it("keeps the previous link and records the server code on a transient error", async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse(
+        { success: false, code: "CUBEROUTER_UNAVAILABLE", message: "cuberouter is unavailable" },
+        502
+      )
+    );
+    const harness = createHarness({ fetchImpl, credential: STORED_CREDENTIAL });
+
+    const status = await harness.service.link();
+
+    expect(harness.repo.clearWeKnoraCredential).not.toHaveBeenCalled();
+    expect(harness.configWriter.removeMcpServerConfig).not.toHaveBeenCalled();
+    expect(status.lastError).toMatchObject({
+      code: "CUBEROUTER_UNAVAILABLE",
+      message: "cuberouter is unavailable"
+    });
+  });
+
+  it("cleans up when cuberouter reports the account disabled", async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse(
+        { success: false, code: "CUBEROUTER_USER_DISABLED", message: "cuberouter account is disabled" },
+        403
+      )
+    );
+    const harness = createHarness({ fetchImpl });
+
+    const status = await harness.service.link();
+
+    expect(harness.repo.clearWeKnoraCredential).toHaveBeenCalled();
+    expect(harness.configWriter.removeMcpServerConfig).toHaveBeenCalledWith("weknora");
+    expect(harness.adminClient.reloadMcpConfig).toHaveBeenCalled();
+    expect(harness.configWriter.patchMcpServerConfig).not.toHaveBeenCalled();
+    expect(status).toMatchObject({
+      linked: false,
+      lastError: { code: "CUBEROUTER_USER_DISABLED" }
+    });
+  });
+
+  it("classifies a hard error returned by the rotate retry", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(successBody({ mcp: { endpoint_id: "ep-1", url_path: "/mcp/ep-1" } }))
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ success: false, code: "ORG_NOT_MEMBER", message: "not a member" }, 403)
+      );
+    const harness = createHarness({ fetchImpl });
+
+    const status = await harness.service.link();
+
+    expect(harness.fetchImpl).toHaveBeenCalledTimes(2);
+    expect(harness.repo.clearWeKnoraCredential).toHaveBeenCalled();
+    expect(harness.configWriter.removeMcpServerConfig).toHaveBeenCalledWith("weknora");
+    expect(harness.adminClient.reloadMcpConfig).toHaveBeenCalled();
+    expect(harness.configWriter.patchMcpServerConfig).not.toHaveBeenCalled();
+    expect(status).toMatchObject({ linked: false, lastError: { code: "ORG_NOT_MEMBER" } });
+  });
+
+  it("does not reload when there was no MCP config to remove", async () => {
+    const harness = createHarness({
+      config: "agents:\n  defaults: {}\n",
+      credential: STORED_CREDENTIAL,
+      removeResult: false
+    });
+
+    await harness.service.startup();
+
+    expect(harness.configWriter.removeMcpServerConfig).toHaveBeenCalledWith("weknora");
+    expect(harness.adminClient.reloadMcpConfig).not.toHaveBeenCalled();
+    expect(harness.service.status()).toMatchObject({ configured: false, linked: false });
+  });
+
+  it("aborts an in-flight link on disconnect and does not repopulate the credential", async () => {
+    const fetchImpl = vi.fn(
+      (_input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("The operation was aborted.", "AbortError"));
+          });
+        })
+    );
+    const harness = createHarness({ fetchImpl, credential: STORED_CREDENTIAL });
+
+    const pending = harness.service.link();
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+
+    await harness.service.disconnect();
+    await pending;
+
+    expect(harness.repo.setWeKnoraCredential).not.toHaveBeenCalled();
+    expect(harness.configWriter.patchMcpServerConfig).not.toHaveBeenCalled();
+    expect(harness.repo.clearWeKnoraCredential).toHaveBeenCalledTimes(1);
+    expect(harness.configWriter.removeMcpServerConfig).toHaveBeenCalledWith("weknora");
+  });
+
+  it("does not apply an in-flight link after another account logs in", async () => {
+    let resolveFirst: (response: Response) => void = () => undefined;
+    const fetchImpl = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          successBody({
+            data: {
+              access_token: "wk-b",
+              mcp: { endpoint_id: "ep-b", url_path: "/mcp/ep-b", token: "mcp-b" }
+            }
+          })
+        )
+      );
+    const harness = createHarness({ fetchImpl, accountUuid: "account-a" });
+
+    const first = harness.service.link();
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+
+    harness.repo.setActiveAccount("account-b");
+    const second = harness.service.link();
+    expect(second).not.toBe(first);
+
+    resolveFirst(
+      jsonResponse(
+        successBody({
+          data: {
+            access_token: "wk-a",
+            mcp: { endpoint_id: "ep-a", url_path: "/mcp/ep-a", token: "mcp-a" }
+          }
+        })
+      )
+    );
+    const statusB = await second;
+    await first;
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(harness.repo.setWeKnoraCredential).toHaveBeenCalledTimes(1);
+    expect(harness.repo.setWeKnoraCredential).toHaveBeenCalledWith(
+      expect.objectContaining({ accessToken: "wk-b", mcpEndpointId: "ep-b", mcpToken: "mcp-b" })
+    );
+    expect(harness.configWriter.patchMcpServerConfig).toHaveBeenCalledTimes(1);
+    expect(harness.configWriter.patchMcpServerConfig).toHaveBeenCalledWith(
+      "weknora",
+      expect.objectContaining({
+        url: "https://weknora.example.com/mcp/ep-b",
+        headers: { Authorization: "Bearer mcp-b" }
+      })
+    );
+    expect(statusB).toMatchObject({ linked: true, mcpEndpointId: "ep-b" });
+  });
+
+  it("reports a configured first run when reading the credential throws", async () => {
+    const harness = createHarness();
+    harness.repo.getWeKnoraCredential.mockImplementation(() => {
+      throw new Error("store broken");
+    });
+
+    const status = await harness.service.link();
+
+    expect(status).toMatchObject({ configured: true, linked: false });
+    expect(status.lastError?.message).toContain("store broken");
+  });
+
+  it("returns a copy of lastError from status", async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new Error("network down");
+    });
+    const harness = createHarness({ fetchImpl });
+
+    await harness.service.link();
+    const snapshot = harness.service.status();
+    if (snapshot.lastError) snapshot.lastError.message = "mutated";
+
+    expect(harness.service.status().lastError?.message).toContain("network down");
   });
 });

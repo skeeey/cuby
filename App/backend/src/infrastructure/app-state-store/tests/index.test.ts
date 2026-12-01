@@ -1,6 +1,7 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { INSTALLATION_SCAN_SCOPE_UUID } from "../../installation-scan-scope.js";
@@ -131,8 +132,8 @@ describe("app state store migrations", () => {
     expect(settings.menuBarIconEnabled).toBe(true);
     expect(settings.stopMemoryServiceOnExit).toBe(false);
     expect(agentSources).toEqual([]);
-    expect(firstMigrationCount).toBe(36);
-    expect(secondMigrationCount).toBe(36);
+    expect(firstMigrationCount).toBe(migrationFileCount());
+    expect(secondMigrationCount).toBe(migrationFileCount());
   });
 
   it("preserves the authenticated account when upgrading the legacy 0007 database", () => {
@@ -2213,6 +2214,47 @@ describe("bootstrap repository writes", () => {
     expect(upgradedCredential).toEqual(credential);
   });
 
+  it("keeps the WeKnora credential when the account uuid is normalized", () => {
+    // A cuberouter login writes the account under "cuberouter:<node>:<id>" and stores the
+    // WeKnora credential under a ref derived from that uuid. Reopening the store renames the
+    // account to the bare user id; without repairing the ref, the credential is orphaned, the
+    // startup link omits mcp_endpoint_id, and WeKnora rotates the live MCP token.
+    tempDir = mkdtempSync(join(tmpdir(), "memmy-app-state-"));
+    const databasePath = join(tempDir, "app.sqlite");
+    const legacyUuid = "cuberouter:hk:10113";
+    const credential = {
+      baseUrl: "https://weknora.example.com",
+      accessToken: "wk-token",
+      accessExpiresAt: 4_102_444_800,
+      tenantId: 2,
+      tenantName: "yeebo",
+      mcpEndpointId: "ep-1",
+      mcpToken: "mcp-token"
+    };
+    const store = createAppStateStore({ databasePath });
+    const now = new Date().toISOString();
+
+    store.db.prepare(
+      "INSERT INTO cloud_accounts (uuid, user_id, raw_profile_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"
+    ).run(legacyUuid, "10113", JSON.stringify({ _memmyAuthChannel: "cuberouter" }), now, now);
+    store.db.prepare("UPDATE app_settings SET active_uuid = ?, user_mode = 'byok' WHERE id = 'default'").run(legacyUuid);
+    store.secretStore.set(`account:${legacyUuid}:weknora-credential`, JSON.stringify(credential), {
+      uuid: legacyUuid,
+      purpose: "weknora_credential"
+    });
+    store.close();
+
+    const upgradedStore = createAppStateStore({ databasePath });
+    const upgradedCredential = upgradedStore.repositories.accountSession.getWeKnoraCredential();
+    const credentialRefs = upgradedStore.db
+      .prepare("SELECT ref FROM secret_store WHERE purpose = 'weknora_credential'")
+      .all() as Array<{ ref: string }>;
+    upgradedStore.close();
+
+    expect(credentialRefs).toEqual([{ ref: "account:10113:weknora-credential" }]);
+    expect(upgradedCredential).toEqual(credential);
+  });
+
   it("repairs a cuberouter credential left under a stale ref by an earlier normalization", () => {
     // The account was already normalized by a previous launch, but the credential still carries
     // the old ref. The repair runs on every store creation, so this must recover without a
@@ -2546,6 +2588,24 @@ describe("bootstrap repository writes", () => {
 function getMigrationCount(db: { prepare(sql: string): { get(): unknown } }): number {
   const row = db.prepare("SELECT COUNT(*) AS count FROM _migrations").get() as { count: number };
   return row.count;
+}
+
+/**
+ * Counts the migration files the runner applies, so adding a migration does not silently leave
+ * this suite asserting a stale number.
+ *
+ * @returns The number of `.sql` files across all migration directories.
+ */
+function migrationFileCount(): number {
+  const testsDir = dirname(fileURLToPath(import.meta.url));
+  return [
+    join(testsDir, "../migrations"),
+    join(testsDir, "../../agent-source-store/migrations"),
+    join(testsDir, "../../idempotency-store/migrations")
+  ].reduce(
+    (count, dir) => count + readdirSync(dir).filter((name) => name.endsWith(".sql")).length,
+    0
+  );
 }
 
 function resetInstallationScanPermissionMigration(db: DatabaseSync): void {

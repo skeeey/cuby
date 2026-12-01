@@ -54,6 +54,29 @@ describe("weknora config section", () => {
     });
   });
 
+  it("honors enabled: false before validating baseUrl", async () => {
+    const configPath = fixture(
+      "weknora:\n  baseUrl: ftp://example.com\n  enabled: false\n"
+    );
+    expect(await readWeKnoraSettings(configPath)).toEqual({
+      baseUrl: "ftp://example.com",
+      enabled: false
+    });
+  });
+
+  it("reports malformed YAML instead of treating the integration as disabled", async () => {
+    await expect(readWeKnoraSettings(fixture("weknora: [unterminated\n"))).rejects.toThrow(
+      /invalid YAML/
+    );
+  });
+
+  it("reports an unreadable configuration instead of treating it as disabled", async () => {
+    const root = mkdtempSync(join(tmpdir(), "memmy-weknora-unreadable-"));
+    roots.push(root);
+    // A directory fails with EISDIR, exercising every read failure that is not ENOENT.
+    await expect(readWeKnoraSettings(root)).rejects.toThrow();
+  });
+
   it("rejects a non-http baseUrl", async () => {
     await expect(readWeKnoraSettings(fixture("weknora:\n  baseUrl: ftp://example.com\n"))).rejects.toThrow(
       /http/

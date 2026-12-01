@@ -1,10 +1,7 @@
 /** Automatic cuby → WeKnora linking service. */
 import type { CuberouterOrganization } from "../adapters/outbound/cuberouter-client/index.js";
 import type { MemmyAgentAdminClient } from "../adapters/outbound/memmy-agent-admin-client/index.js";
-import type {
-  AccountSessionRepository,
-  WeKnoraCredentialState
-} from "../infrastructure/app-state-store/repositories/account-session-repo.js";
+import type { AccountSessionRepository } from "../infrastructure/app-state-store/repositories/account-session-repo.js";
 import type { MemmyConfigWriter } from "../infrastructure/memmy-config/index.js";
 import { readWeKnoraSettings, type WeKnoraSettings } from "../infrastructure/memmy-config/weknora-access.js";
 
@@ -27,7 +24,11 @@ export interface WeKnoraIntegrationService {
   link(): Promise<WeKnoraIntegrationStatus>;
   /** The last known status (no tokens). */
   status(): WeKnoraIntegrationStatus;
-  /** Clear the WeKnora credential and remove the MCP server; used on logout. */
+  /**
+   * Clears the active account's WeKnora credential and removes the MCP server; used on logout.
+   * Never rejects: it invalidates the current link generation, aborts and awaits any in-flight
+   * link (so a late exchange cannot repopulate the credential or MCP config), then cleans up.
+   */
   disconnect(): Promise<void>;
   /** Startup path: link when configured, otherwise clean up a previous link. */
   startup(): Promise<void>;
@@ -40,7 +41,10 @@ export interface CreateWeKnoraIntegrationOptions {
   agentAdminClient?: Pick<MemmyAgentAdminClient, "reloadMcpConfig">;
   accountSessionRepository: Pick<
     AccountSessionRepository,
-    "getWeKnoraCredential" | "setWeKnoraCredential" | "clearWeKnoraCredential"
+    | "getWeKnoraCredential"
+    | "setWeKnoraCredential"
+    | "clearWeKnoraCredential"
+    | "getActiveAccountUuid"
   >;
   linkContext: () => Promise<{
     nodeId: string;
@@ -66,6 +70,30 @@ interface ExchangeResponse {
   data?: ExchangeData;
 }
 
+/**
+ * What a link is allowed to mutate under. `generation` moves on every disconnect and
+ * `accountUuid` identifies the session that started the exchange; when either no longer
+ * matches, the link is stale and must not write the credential, the MCP config, or status.
+ */
+interface LinkToken {
+  generation: number;
+  accountUuid: string | null;
+  controller: AbortController;
+}
+
+interface LinkRun {
+  key: string;
+  controller: AbortController;
+  promise: Promise<WeKnoraIntegrationStatus>;
+}
+
+interface ExchangeFailure {
+  hard: boolean;
+  code?: string;
+  message: string;
+  error: Error;
+}
+
 const MCP_SERVER_NAME = "weknora";
 const EXCHANGE_PATH = "/api/v1/auth/sso/cuberouter/exchange";
 const EXCHANGE_TIMEOUT_MS = 10_000;
@@ -73,7 +101,10 @@ const HARD_ERROR_CODES = new Set([
   "ORG_NOT_ALLOWED",
   "ORG_NOT_MEMBER",
   "ORG_INACTIVE",
-  "MCP_ENDPOINT_DISABLED"
+  "MCP_ENDPOINT_DISABLED",
+  // WeKnora answers 403 when cuberouter reports the account itself is disabled. It can never
+  // succeed, so the credential and long-lived MCP token must not be kept.
+  "CUBEROUTER_USER_DISABLED"
 ]);
 
 export function createWeKnoraIntegrationService(
@@ -82,11 +113,28 @@ export function createWeKnoraIntegrationService(
   const log = options.log ?? (() => undefined);
   const now = () => (options.now?.() ?? new Date()).toISOString();
   let status: WeKnoraIntegrationStatus = { configured: false, linked: false };
-  let inFlight: Promise<WeKnoraIntegrationStatus> | null = null;
+  /** Bumped by disconnect(); links from an older generation may not mutate any state. */
+  let generation = 0;
+  /** All link runs, including one queued behind an aborted run, so disconnect can settle them. */
+  const runs = new Set<LinkRun>();
+  let lastSettings: WeKnoraSettings | null = null;
 
   async function loadSettings(): Promise<WeKnoraSettings> {
     if (!options.configPath) return { baseUrl: null, enabled: false };
     return readWeKnoraSettings(options.configPath);
+  }
+
+  function currentAccountUuid(): string | null {
+    try {
+      return options.accountSessionRepository.getActiveAccountUuid();
+    } catch (error) {
+      log(`[weknora] failed to read the active account: ${messageOf(error)}`);
+      return null;
+    }
+  }
+
+  function isCurrent(token: LinkToken): boolean {
+    return token.generation === generation && token.accountUuid === currentAccountUuid();
   }
 
   async function reloadMcp(): Promise<boolean> {
@@ -118,32 +166,77 @@ export function createWeKnoraIntegrationService(
   }
 
   function setError(
+    token: LinkToken,
     configured: boolean,
     baseUrl: string | undefined,
     error: unknown
   ): WeKnoraIntegrationStatus {
     const message = messageOf(error);
     const code = errorCodeOf(error);
+    log(`[weknora] link failed${code ? ` (${code})` : ""}: ${message}`);
+    if (!isCurrent(token)) return status;
     status = {
       configured,
       linked: false,
       ...(baseUrl ? { baseUrl } : {}),
       lastError: { ...(code ? { code } : {}), message, at: now() }
     };
-    log(`[weknora] link failed${code ? ` (${code})` : ""}: ${message}`);
+    return status;
+  }
+
+  /**
+   * Classifies a failed exchange response. Hard codes mean the link can never succeed for this
+   * account; everything else is transient and keeps the previous credential/config. Every
+   * server-supplied code (hard or not) is attached to the thrown error so `lastError.code`
+   * is machine-readable.
+   */
+  function classifyExchangeFailure(response: ExchangeResponse): ExchangeFailure {
+    const code = response.code;
+    const message = response.message ?? code ?? "WeKnora exchange failed";
+    return {
+      hard: Boolean(code && HARD_ERROR_CODES.has(code)),
+      ...(code ? { code } : {}),
+      message,
+      error: Object.assign(new Error(message), code ? { code } : {})
+    };
+  }
+
+  /** Removes the link state after a hard denial; refuses to touch state if the link is stale. */
+  async function denyLink(
+    token: LinkToken,
+    baseUrl: string,
+    failure: ExchangeFailure
+  ): Promise<WeKnoraIntegrationStatus> {
+    if (!isCurrent(token)) return status;
+    const requiresRestart = await cleanup();
+    if (!isCurrent(token)) return status;
+    status = {
+      configured: true,
+      linked: false,
+      baseUrl,
+      lastError: {
+        ...(failure.code ? { code: failure.code } : {}),
+        message: failure.message,
+        at: now()
+      },
+      ...(requiresRestart ? { requiresRestart: true } : {})
+    };
+    log(`[weknora] link denied (${failure.code ?? "unknown"})`);
     return status;
   }
 
   async function exchange(
     baseUrl: string,
-    body: Record<string, unknown>
+    body: Record<string, unknown>,
+    abortSignal: AbortSignal
   ): Promise<ExchangeResponse> {
     const fetchImpl = options.fetchImpl ?? fetch;
+    const signal = AbortSignal.any([abortSignal, AbortSignal.timeout(EXCHANGE_TIMEOUT_MS)]);
     const response = await fetchImpl(`${baseUrl}${EXCHANGE_PATH}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS)
+      signal
     });
     const text = await response.text();
     try {
@@ -153,15 +246,18 @@ export function createWeKnoraIntegrationService(
     }
   }
 
-  async function runLink(): Promise<WeKnoraIntegrationStatus> {
+  async function runLink(token: LinkToken): Promise<WeKnoraIntegrationStatus> {
     let settings: WeKnoraSettings;
     try {
       settings = await loadSettings();
+      lastSettings = settings;
     } catch (error) {
-      return setError(true, undefined, error);
+      return setError(token, true, undefined, error);
     }
     if (!settings.enabled || !settings.baseUrl) {
+      if (!isCurrent(token)) return status;
       const requiresRestart = await cleanup();
+      if (!isCurrent(token)) return status;
       status = {
         configured: false,
         linked: false,
@@ -174,7 +270,7 @@ export function createWeKnoraIntegrationService(
     try {
       context = await options.linkContext();
     } catch (error) {
-      return setError(true, settings.baseUrl, error);
+      return setError(token, true, settings.baseUrl, error);
     }
 
     let organization: CuberouterOrganization | undefined;
@@ -191,10 +287,15 @@ export function createWeKnoraIntegrationService(
         orgId = parsed;
       }
     } catch (error) {
-      return setError(true, settings.baseUrl, error);
+      return setError(token, true, settings.baseUrl, error);
     }
 
-    const stored = options.accountSessionRepository.getWeKnoraCredential();
+    let stored: ReturnType<AccountSessionRepository["getWeKnoraCredential"]>;
+    try {
+      stored = options.accountSessionRepository.getWeKnoraCredential();
+    } catch (error) {
+      return setError(token, true, settings.baseUrl, error);
+    }
     const sameBaseUrl = stored?.baseUrl === settings.baseUrl;
     const request: Record<string, unknown> = {
       node_id: context.nodeId,
@@ -204,22 +305,11 @@ export function createWeKnoraIntegrationService(
     };
 
     try {
-      let response = await exchange(settings.baseUrl, request);
+      const response = await exchange(settings.baseUrl, request, token.controller.signal);
       if (!response.success || !response.data) {
-        const code = response.code;
-        if (code && HARD_ERROR_CODES.has(code)) {
-          const requiresRestart = await cleanup();
-          status = {
-            configured: true,
-            linked: false,
-            baseUrl: settings.baseUrl,
-            lastError: { code, message: response.message ?? code, at: now() },
-            ...(requiresRestart ? { requiresRestart: true } : {})
-          };
-          log(`[weknora] link denied (${code})`);
-          return status;
-        }
-        throw new Error(response.message ?? "WeKnora exchange failed");
+        const failure = classifyExchangeFailure(response);
+        if (failure.hard) return denyLink(token, settings.baseUrl, failure);
+        throw failure.error;
       }
 
       let data = response.data;
@@ -228,9 +318,15 @@ export function createWeKnoraIntegrationService(
         if (sameBaseUrl && stored && stored.mcpEndpointId === data.mcp.endpoint_id && stored.mcpToken) {
           mcpToken = stored.mcpToken;
         } else {
-          const retry = await exchange(settings.baseUrl, { ...request, rotate_mcp_token: true });
+          const retry = await exchange(
+            settings.baseUrl,
+            { ...request, rotate_mcp_token: true },
+            token.controller.signal
+          );
           if (!retry.success || !retry.data) {
-            throw new Error(retry.message ?? "WeKnora exchange failed");
+            const failure = classifyExchangeFailure(retry);
+            if (failure.hard) return denyLink(token, settings.baseUrl, failure);
+            throw failure.error;
           }
           data = retry.data;
           mcpToken = data.mcp?.token;
@@ -240,6 +336,7 @@ export function createWeKnoraIntegrationService(
         }
       }
 
+      if (!isCurrent(token)) return status;
       options.accountSessionRepository.setWeKnoraCredential({
         baseUrl: settings.baseUrl,
         accessToken: data.access_token,
@@ -252,6 +349,7 @@ export function createWeKnoraIntegrationService(
 
       let requiresRestart = false;
       if (data.mcp && mcpToken) {
+        if (!isCurrent(token)) return status;
         await options.configWriter.patchMcpServerConfig(MCP_SERVER_NAME, {
           type: "streamableHttp",
           transport: "streamableHttp",
@@ -260,9 +358,12 @@ export function createWeKnoraIntegrationService(
           toolTimeout: 60,
           enabledTools: ["*"]
         });
-        requiresRestart = !(await reloadMcp());
+        if (isCurrent(token)) {
+          requiresRestart = !(await reloadMcp());
+        }
       }
 
+      if (!isCurrent(token)) return status;
       status = {
         configured: true,
         linked: true,
@@ -280,30 +381,65 @@ export function createWeKnoraIntegrationService(
       log(`[weknora] linked tenant=${data.tenant.id} org=${organization?.id ?? "personal"}${endpointSuffix}`);
       return status;
     } catch (error) {
-      return setError(true, settings.baseUrl, error);
+      return setError(token, true, settings.baseUrl, error);
     }
   }
 
+  /**
+   * Last-resort error status. Uses the settings this service actually read rather than the
+   * previous in-memory status, so a first-run exception still reports `configured: true`
+   * for a valid configuration.
+   */
+  function lastResortError(token: LinkToken, error: unknown): WeKnoraIntegrationStatus {
+    const settings = lastSettings;
+    const configured = settings
+      ? settings.enabled && Boolean(settings.baseUrl)
+      : status.configured;
+    return setError(token, configured, settings?.baseUrl ?? status.baseUrl, error);
+  }
+
   function link(): Promise<WeKnoraIntegrationStatus> {
-    if (inFlight) return inFlight;
-    // The exchange paths handle their own failures; this is the last-resort guard that keeps
-    // link() from ever rejecting (failing to read the config, a throwing repository, ...).
-    inFlight = runLink()
-      .catch((error) => setError(status.configured, status.baseUrl, error))
+    const accountUuid = currentAccountUuid();
+    const key = `${generation}:${accountUuid ?? ""}`;
+    for (const run of runs) {
+      if (run.key === key) return run.promise;
+    }
+
+    // A different account/generation supersedes anything in flight: abort it, then queue the
+    // new exchange behind it so a late result from the old link cannot write after this one.
+    const previous = [...runs];
+    for (const run of previous) run.controller.abort();
+    const token: LinkToken = { generation, accountUuid, controller: new AbortController() };
+    const run: LinkRun = {
+      key,
+      controller: token.controller,
+      promise: Promise.resolve(status)
+    };
+    run.promise = Promise.allSettled(previous.map((entry) => entry.promise))
+      .then(() => (isCurrent(token) ? runLink(token) : status))
+      .catch((error) => lastResortError(token, error))
       .finally(() => {
-        inFlight = null;
+        runs.delete(run);
       });
-    return inFlight;
+    runs.add(run);
+    return run.promise;
   }
 
   return {
     link,
 
     status() {
-      return { ...status };
+      return {
+        ...status,
+        ...(status.lastError ? { lastError: { ...status.lastError } } : {})
+      };
     },
 
     async disconnect() {
+      generation += 1;
+      const pending = [...runs];
+      for (const run of pending) run.controller.abort();
+      await Promise.allSettled(pending.map((run) => run.promise));
       const requiresRestart = await cleanup();
       status = {
         configured: status.configured,

@@ -26,7 +26,8 @@ type SecretPurpose =
   | "composio_machine_token"
   | "asr_api_key"
   | "image_gen_api_key"
-  | "cuberouter_credential";
+  | "cuberouter_credential"
+  | "weknora_credential";
 
 interface CloudAccountRow {
   uuid: string;
@@ -127,6 +128,28 @@ function normalizeAccountSecretRefs(db: DatabaseSync): void {
         `account:${account.uuid}:cuberouter-credential`,
         account.uuid,
         "cuberouter_credential"
+      );
+    }
+
+    // The WeKnora credential has the same derived-ref problem: its ref is built from the
+    // account uuid but no business-table column names it. Without this repair a login →
+    // relaunch cycle orphans the credential, so the next exchange cannot reuse the MCP
+    // endpoint and WeKnora rotates the live token out from under the agent.
+    const weknoraCredential = db
+      .prepare(
+        `SELECT ref FROM secret_store
+         WHERE uuid = ? AND purpose = 'weknora_credential'
+         ORDER BY updated_at DESC
+         LIMIT 1`
+      )
+      .get(account.uuid) as { ref: string } | undefined;
+    if (weknoraCredential) {
+      normalizeSecretRef(
+        db,
+        weknoraCredential.ref,
+        `account:${account.uuid}:weknora-credential`,
+        account.uuid,
+        "weknora_credential"
       );
     }
   }
