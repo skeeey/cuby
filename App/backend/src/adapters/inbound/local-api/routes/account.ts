@@ -26,6 +26,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AccountService } from "../../../../services/account-service.js";
 import type { AppConfigService } from "../../../../services/app-config-service.js";
 import type { CuberouterAccountService } from "../../../../services/cuberouter-account-service.js";
+import type { WeKnoraIntegrationService } from "../../../../services/weknora-integration-service.js";
 import { withErrorEnvelope } from "../../../../services/error-envelope.js";
 
 /** Contract for register account routes options. */
@@ -33,6 +34,7 @@ export interface RegisterAccountRoutesOptions {
   account: AccountService;
   appConfig: AppConfigService;
   cuberouterAccount: CuberouterAccountService;
+  weknoraIntegration?: Pick<WeKnoraIntegrationService, "link" | "disconnect">;
   authenticateRuntimeToken: (request: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 }
 
@@ -44,6 +46,10 @@ export function registerAccountRoutes(app: FastifyInstance, options: RegisterAcc
     withErrorEnvelope(async (request, reply) => {
       const input = CuberouterAuthInputSchema.parse(request.body);
       const response = CuberouterAuthResultSchema.parse(await options.cuberouterAccount.register(input));
+      // Fire-and-forget: a failed WeKnora link must never affect the auth response.
+      void options.weknoraIntegration?.link().catch((error) => {
+        console.warn(`WeKnora link failed after registration: ${error instanceof Error ? error.message : String(error)}`);
+      });
       return reply.send(response);
     })
   );
@@ -54,6 +60,10 @@ export function registerAccountRoutes(app: FastifyInstance, options: RegisterAcc
     withErrorEnvelope(async (request, reply) => {
       const input = CuberouterLoginInputSchema.parse(request.body);
       const response = CuberouterAuthResultSchema.parse(await options.cuberouterAccount.login(input));
+      // Fire-and-forget: a failed WeKnora link must never affect the auth response.
+      void options.weknoraIntegration?.link().catch((error) => {
+        console.warn(`WeKnora link failed after login: ${error instanceof Error ? error.message : String(error)}`);
+      });
       return reply.send(response);
     })
   );
@@ -136,6 +146,9 @@ export function registerAccountRoutes(app: FastifyInstance, options: RegisterAcc
     "/api/account/logout",
     { preHandler: options.authenticateRuntimeToken },
     withErrorEnvelope(async (_request, reply) => {
+      // The WeKnora credential is tied to this session, so it is cleared before the
+      // account logout wipes the session it was minted from.
+      await options.weknoraIntegration?.disconnect();
       const response = OkResponseSchema.parse(await options.account.logout());
       return reply.send(response);
     })

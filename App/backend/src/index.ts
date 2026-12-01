@@ -196,6 +196,9 @@ export async function createLocalBackend(options: CreateLocalBackendOptions): Pr
         console.warn(`Agent MCP reload unavailable during backend startup: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    // Fire-and-forget: the link talks to WeKnora over the network and must not block or
+    // fail backend startup.
+    void services.weknoraIntegration.startup().catch((error) => console.warn(`WeKnora integration startup failed: ${error instanceof Error ? error.message : String(error)}`));
 
     const runtimeConfig = RuntimeConfigSchema.parse({
       baseUrl: `http://127.0.0.1:${(address as AddressInfo).port}`,

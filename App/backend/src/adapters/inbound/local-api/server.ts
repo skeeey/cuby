@@ -18,6 +18,7 @@ import { registerComposioMcpRoutes } from "./routes/composio-mcp.js";
 import { registerIntegrationRoutes } from "./routes/integrations.js";
 import { registerLocalDataRoutes } from "./routes/local-data.js";
 import { registerOnboardingInsightRoutes } from "./routes/onboarding-insight.js";
+import { registerWeKnoraRoutes } from "./routes/weknora.js";
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 const LOCAL_API_SERVICE_NAME = "memmy-local-api";
@@ -105,6 +106,11 @@ export function createLocalApiServer(options: CreateLocalApiServerOptions): Fast
     account: options.services.account,
     appConfig: options.services.appConfig,
     cuberouterAccount: options.services.cuberouterAccount,
+    weknoraIntegration: options.services.weknoraIntegration,
+    authenticateRuntimeToken
+  });
+  registerWeKnoraRoutes(app, {
+    integration: options.services.weknoraIntegration,
     authenticateRuntimeToken
   });
   registerTokenQuotaRoutes(app, {
