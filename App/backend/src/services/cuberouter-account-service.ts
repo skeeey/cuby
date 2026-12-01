@@ -129,6 +129,12 @@ export interface CuberouterAccountService {
   }>;
   /** Measures every line and reports which one a first registration should use. */
   probeNodes(): Promise<{ nodes: string[]; defaultNodeId: string | null }>;
+  /** Context for the WeKnora link: the current line, a fresh token and the caller's organizations. */
+  readLinkContext(): Promise<{
+    nodeId: string;
+    accessToken: string;
+    organizations: CuberouterOrganization[];
+  }>;
   /** The desktop's model page data: my keys with their billing, the selectable models, balance. */
   readModelChoices(): Promise<CuberouterModelChoices>;
   /** The models one selected key may call, read through the instance's relay model list. */
@@ -705,6 +711,14 @@ export function createCuberouterAccountService(
       // build's default line) is applied here rather than left for the caller to guess.
       return { nodes, defaultNodeId: withFallback((await options.nodeRouter.probe()).defaultNodeId) };
     },
+
+    readLinkContext: asApiErrors(async () => {
+      const nodeId = await currentOrProbedNodeId();
+      const { client } = clientForNode(nodeId);
+      const accessToken = await resolveAccessToken(client);
+      const organizations = await client.listOrganizations(accessToken);
+      return { nodeId, accessToken, organizations };
+    }),
 
     async login(input) {
       const order = await loginOrder(input.username, input.nodeId);

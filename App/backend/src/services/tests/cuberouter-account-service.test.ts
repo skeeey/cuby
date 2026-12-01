@@ -1295,3 +1295,52 @@ describe("cuberouter credential renewal", () => {
     });
   });
 });
+
+describe("cuberouter link context", () => {
+  it("returns the current node, token and organizations", async () => {
+    const client = fakeClient({
+      listOrganizations: vi.fn(async () => [{ id: "1", name: "yeebo" }])
+    });
+    const service = singleNodeService(client, authenticatedRepository(LIVE_CREDENTIAL));
+
+    await expect(service.readLinkContext()).resolves.toEqual({
+      nodeId: "default",
+      accessToken: "jwt-live",
+      organizations: [{ id: "1", name: "yeebo" }]
+    });
+  });
+
+  it("refreshes an expired credential", async () => {
+    const client = fakeClient({
+      refreshSession: vi.fn(async () => ({
+        accessToken: "jwt-refreshed",
+        accessExpiresAt: 4_102_444_800,
+        refreshToken: "rt-2"
+      }))
+    });
+    const repository = authenticatedRepository(EXPIRED_CREDENTIAL);
+    const service = singleNodeService(client, repository);
+
+    await expect(service.readLinkContext()).resolves.toMatchObject({ accessToken: "jwt-refreshed" });
+    expect(client.refreshSession).toHaveBeenCalledWith("rt-1");
+    expect(repository.setCuberouterCredential).toHaveBeenCalledWith({
+      accessToken: "jwt-refreshed",
+      accessExpiresAt: 4_102_444_800,
+      refreshToken: "rt-2"
+    });
+  });
+
+  it("rejects without a login", async () => {
+    const client = fakeClient();
+    const repository = {
+      getCuberouterCredential: vi.fn(() => null),
+      getCloudUuid: vi.fn(() => null)
+    };
+    const service = singleNodeService(client, repository as any);
+
+    await expect(service.readLinkContext()).rejects.toMatchObject({
+      code: "invalid_argument",
+      message: "尚未登录 cuberouter 账号"
+    });
+  });
+});
