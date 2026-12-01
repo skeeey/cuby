@@ -29,6 +29,12 @@ export interface AccountSessionRepository {
   setCuberouterCredential(state: CuberouterCredentialState): void;
   /** Drops the renewable credential, leaving the account itself in place. */
   clearCuberouterCredential(): void;
+  /** Reads the WeKnora credential of the active account. */
+  getWeKnoraCredential(): WeKnoraCredentialState | null;
+  /** Stores the WeKnora credential for the active account. */
+  setWeKnoraCredential(state: WeKnoraCredentialState): void;
+  /** Drops the WeKnora credential, leaving the account itself in place. */
+  clearWeKnoraCredential(): void;
   /** Reads get latest cloud uuid. */
   getLatestCloudUuid(): string | null;
   /** Handles activate by cloud uuid. */
@@ -55,6 +61,18 @@ export interface CuberouterCredentialState {
   /** Epoch seconds, as the instance reports it. */
   accessExpiresAt: number;
   refreshToken: string | null;
+}
+
+/** The WeKnora credential produced by the cuberouter exchange for the active account. */
+export interface WeKnoraCredentialState {
+  baseUrl: string;
+  accessToken: string;
+  /** Epoch seconds, as WeKnora reports it. */
+  accessExpiresAt: number;
+  tenantId: number;
+  tenantName: string;
+  mcpEndpointId: string;
+  mcpToken: string;
 }
 
 export interface UpsertAccountSessionInput {
@@ -155,6 +173,29 @@ export function createAccountSessionRepository(db: DatabaseSync, secretStore: Se
 
     clearCuberouterCredential() {
       const ref = activeCuberouterCredentialRef(db);
+      if (ref) secretStore.delete(ref);
+    },
+
+    getWeKnoraCredential() {
+      const ref = activeWeKnoraCredentialRef(db);
+      if (!ref) return null;
+      const raw = secretStore.get(ref);
+      return raw ? parseWeKnoraCredential(raw) : null;
+    },
+
+    setWeKnoraCredential(state) {
+      const accountUuid = getActiveAccountUuid(db);
+      if (!accountUuid) {
+        throw Object.assign(new Error("Cloud account uuid is required"), { code: "invalid_argument" as const });
+      }
+      secretStore.set(weknoraCredentialRefFor(accountUuid), JSON.stringify(state), {
+        uuid: accountUuid,
+        purpose: "weknora_credential"
+      });
+    },
+
+    clearWeKnoraCredential() {
+      const ref = activeWeKnoraCredentialRef(db);
       if (ref) secretStore.delete(ref);
     },
 
@@ -647,5 +688,38 @@ function parseCuberouterCredential(raw: string): CuberouterCredentialState | nul
     accessToken: parsed.accessToken,
     accessExpiresAt: parsed.accessExpiresAt,
     refreshToken: typeof parsed.refreshToken === "string" && parsed.refreshToken ? parsed.refreshToken : null
+  };
+}
+
+function weknoraCredentialRefFor(accountUuid: string): string {
+  return `account:${accountUuid}:weknora-credential`;
+}
+
+function activeWeKnoraCredentialRef(db: DatabaseSync): string | null {
+  const accountUuid = getActiveAccountUuid(db);
+  return accountUuid ? weknoraCredentialRefFor(accountUuid) : null;
+}
+
+/** Reads the stored blob defensively: a shape this build cannot use reads as "none stored". */
+function parseWeKnoraCredential(raw: string): WeKnoraCredentialState | null {
+  let parsed: Partial<WeKnoraCredentialState>;
+  try {
+    parsed = JSON.parse(raw) as Partial<WeKnoraCredentialState>;
+  } catch {
+    return null;
+  }
+
+  if (typeof parsed?.baseUrl !== "string" || !parsed.baseUrl) return null;
+  if (typeof parsed.accessToken !== "string" || !parsed.accessToken) return null;
+  if (typeof parsed.accessExpiresAt !== "number" || !Number.isFinite(parsed.accessExpiresAt)) return null;
+
+  return {
+    baseUrl: parsed.baseUrl,
+    accessToken: parsed.accessToken,
+    accessExpiresAt: parsed.accessExpiresAt,
+    tenantId: typeof parsed.tenantId === "number" && Number.isFinite(parsed.tenantId) ? parsed.tenantId : 0,
+    tenantName: typeof parsed.tenantName === "string" ? parsed.tenantName : "",
+    mcpEndpointId: typeof parsed.mcpEndpointId === "string" ? parsed.mcpEndpointId : "",
+    mcpToken: typeof parsed.mcpToken === "string" ? parsed.mcpToken : ""
   };
 }
