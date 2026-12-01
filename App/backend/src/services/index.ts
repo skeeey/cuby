@@ -361,6 +361,7 @@ function createUnavailableMemmyConfigWriter(): MemmyConfigWriter {
     writeAccountModelProjection: async () => unavailable(),
     clearAccountModelProjection: async () => unavailable(),
     patchChannelConfig: async () => unavailable(),
-    patchMcpServerConfig: async () => unavailable()
+    patchMcpServerConfig: async () => unavailable(),
+    removeMcpServerConfig: async () => false
   };
 }

@@ -167,6 +167,14 @@ export interface MemmyConfigWriter {
    * @param serverConfig the full config for this MCP server (fully replaced), e.g. { type, url, headers }.
    */
   patchMcpServerConfig(serverName: string, serverConfig: Record<string, unknown>): Promise<void>;
+
+  /**
+   * Remove a single memmy-agent MCP server config (tools.mcpServers[serverName]).
+   *
+   * @param serverName the MCP server name, e.g. weknora.
+   * @returns true when the server existed and was removed.
+   */
+  removeMcpServerConfig(serverName: string): Promise<boolean>;
 }
 
 export interface CreateMemmyConfigWriterOptions {
@@ -257,6 +265,10 @@ export function createMemmyConfigWriter(options: CreateMemmyConfigWriterOptions 
 
     async patchMcpServerConfig(serverName, serverConfig) {
       await patchMcpServerConfigInMemmyConfig(serverName, serverConfig, configPath);
+    },
+
+    async removeMcpServerConfig(serverName) {
+      return removeMcpServerConfigInMemmyConfig(serverName, configPath);
     }
   };
 }
@@ -862,6 +874,31 @@ export async function patchMcpServerConfigInMemmyConfig(
     tools.mcpServers = mcpServers;
     config.tools = tools;
   });
+}
+
+/**
+ * Remove one MCP server config. Returns false without touching the file when
+ * the server is absent, so a disabled integration does not rewrite the config
+ * or trigger an unnecessary agent reload.
+ */
+export async function removeMcpServerConfigInMemmyConfig(
+  serverName: string,
+  configPath = resolveDefaultMemmyConfigPath()
+): Promise<boolean> {
+  const normalizedName = normalizeChannelNameForConfig(serverName);
+  const config = await readCurrentRuntimeConfig(configPath);
+  const tools = isRecord(config.tools) ? config.tools : undefined;
+  const servers = tools && isRecord(tools.mcpServers) ? tools.mcpServers : undefined;
+  if (!servers || !(normalizedName in servers)) return false;
+
+  await mutateRuntimeConfig(configPath, (root) => {
+    const nextTools = isRecord(root.tools) ? { ...root.tools } : {};
+    const nextServers = isRecord(nextTools.mcpServers) ? { ...nextTools.mcpServers } : {};
+    delete nextServers[normalizedName];
+    nextTools.mcpServers = nextServers;
+    root.tools = nextTools;
+  });
+  return true;
 }
 
 function accountPresetIds(ownerAccountId: string): AccountPresetIds {
