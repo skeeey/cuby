@@ -65,6 +65,7 @@ describe("packaged desktop runtime config", () => {
     delete process.env.CUBY_MIGRATIONS_READY_CONFIG;
     delete process.env.CUBY_MIGRATIONS_READY_WORKSPACE;
     delete process.env.CUBY_MIGRATIONS_READY_APP_DATABASE;
+    delete process.env.CUBY_MIGRATION_TIMEOUT_MS;
     await Promise.all(testServers.splice(0).map((server) => new Promise<void>((resolveClose) => {
       server.close(() => resolveClose());
       server.closeAllConnections();
@@ -351,8 +352,35 @@ describe("packaged desktop runtime config", () => {
       logLevel: "info",
       timeoutMs: 5,
       spawnProcess: (() => child) as typeof import("node:child_process").spawn
-    })).rejects.toThrow("Migration command timed out after 5ms");
+    })).rejects.toThrow("Migration command timed out after 5ms (it produced no output)");
     expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+  });
+
+  it("reads the migration budget from CUBY_MIGRATION_TIMEOUT_MS and reports the last output", async () => {
+    const root = await makeTempRoot();
+    const stdout = new PassThrough();
+    const child = Object.assign(new EventEmitter(), {
+      stdout,
+      stderr: new PassThrough(),
+      exitCode: null,
+      signalCode: null,
+      kill: vi.fn()
+    }) as unknown as ChildProcess;
+    process.env.CUBY_MIGRATION_TIMEOUT_MS = "50";
+
+    const promise = runPackagedMigrationCommand({
+      agentEntry: "/runtime/memmy-agent/dist/main.js",
+      configPath: join(root, "config.yaml"),
+      appDatabaseFile: join(root, "app.sqlite"),
+      logDirectory: root,
+      logLevel: "info",
+      spawnProcess: (() => child) as typeof import("node:child_process").spawn
+    });
+    stdout.write("[migration] migration_started v1.1.9/0001-remove-legacy-memory-embedding\n");
+
+    await expect(promise).rejects.toThrow(
+      "Migration command timed out after 50ms (last output: [migration] migration_started v1.1.9/0001-remove-legacy-memory-embedding)"
+    );
   });
 
   it("requests a supervised Memory shutdown and waits for the replacement service", async () => {
