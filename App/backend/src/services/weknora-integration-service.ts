@@ -52,6 +52,8 @@ export interface CreateWeKnoraIntegrationOptions {
     organizations: CuberouterOrganization[];
   }>;
   fetchImpl?: typeof fetch;
+  /** Environment consulted for `CUBY_WEKNORA_BASE_URL`; defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
   log?: (message: string) => void;
   now?: () => Date;
 }
@@ -120,8 +122,7 @@ export function createWeKnoraIntegrationService(
   let lastSettings: WeKnoraSettings | null = null;
 
   async function loadSettings(): Promise<WeKnoraSettings> {
-    if (!options.configPath) return { baseUrl: null, enabled: false };
-    return readWeKnoraSettings(options.configPath);
+    return readWeKnoraSettings(options.configPath, options.env ?? process.env);
   }
 
   function currentAccountUuid(): string | null {

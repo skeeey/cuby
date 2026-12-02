@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WeKnoraCredentialState } from "../../infrastructure/app-state-store/repositories/account-session-repo.js";
+import { DEFAULT_WEKNORA_BASE_URL } from "../../infrastructure/memmy-config/weknora-access.js";
 import {
   createWeKnoraIntegrationService,
   type CreateWeKnoraIntegrationOptions
@@ -78,6 +79,7 @@ function createHarness(
     config?: string;
     credential?: WeKnoraCredentialState | null;
     accountUuid?: string | null;
+    env?: NodeJS.ProcessEnv;
     linkContext?: CreateWeKnoraIntegrationOptions["linkContext"];
     fetchImpl?: CreateWeKnoraIntegrationOptions["fetchImpl"];
     removeResult?: boolean;
@@ -108,6 +110,7 @@ function createHarness(
     configWriter: configWriter as never,
     agentAdminClient: adminClient as never,
     accountSessionRepository: repo as never,
+    env: overrides.env ?? {},
     linkContext,
     fetchImpl,
     now: () => new Date("2026-12-01T00:00:00.000Z")
@@ -251,7 +254,7 @@ describe("WeKnora integration service", () => {
 
   it("cleans up a previous link when the integration is disabled", async () => {
     const harness = createHarness({
-      config: "agents:\n  defaults: {}\n",
+      config: "weknora:\n  enabled: false\n",
       credential: STORED_CREDENTIAL,
       removeResult: true
     });
@@ -418,7 +421,7 @@ describe("WeKnora integration service", () => {
 
   it("does not reload when there was no MCP config to remove", async () => {
     const harness = createHarness({
-      config: "agents:\n  defaults: {}\n",
+      config: "weknora:\n  enabled: false\n",
       credential: STORED_CREDENTIAL,
       removeResult: false
     });
@@ -534,5 +537,59 @@ describe("WeKnora integration service", () => {
     if (snapshot.lastError) snapshot.lastError.message = "mutated";
 
     expect(harness.service.status().lastError?.message).toContain("network down");
+  });
+
+  it("uses the default WeKnora address when nothing is configured", async () => {
+    const harness = createHarness({ config: "agents:\n  defaults: {}\n" });
+
+    const status = await harness.service.link();
+
+    const [url] = harness.fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`${DEFAULT_WEKNORA_BASE_URL}/api/v1/auth/sso/cuberouter/exchange`);
+    expect(status).toMatchObject({
+      configured: true,
+      linked: true,
+      baseUrl: DEFAULT_WEKNORA_BASE_URL
+    });
+  });
+
+  it("uses CUBY_WEKNORA_BASE_URL over the default", async () => {
+    const harness = createHarness({
+      config: "agents:\n  defaults: {}\n",
+      env: { CUBY_WEKNORA_BASE_URL: "http://127.0.0.1:8080" }
+    });
+
+    const status = await harness.service.link();
+
+    const [url] = harness.fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:8080/api/v1/auth/sso/cuberouter/exchange");
+    expect(status).toMatchObject({ baseUrl: "http://127.0.0.1:8080", linked: true });
+  });
+
+  it("prefers the YAML baseUrl over CUBY_WEKNORA_BASE_URL", async () => {
+    const harness = createHarness({
+      env: { CUBY_WEKNORA_BASE_URL: "http://127.0.0.1:8080" }
+    });
+
+    await harness.service.link();
+
+    const [url] = harness.fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://weknora.example.com/api/v1/auth/sso/cuberouter/exchange");
+  });
+
+  it("keeps enabled: false above an environment base URL", async () => {
+    const harness = createHarness({
+      config: "weknora:\n  enabled: false\n",
+      env: { CUBY_WEKNORA_BASE_URL: "http://127.0.0.1:8080" },
+      credential: STORED_CREDENTIAL,
+      removeResult: true
+    });
+
+    await harness.service.startup();
+
+    expect(harness.fetchImpl).not.toHaveBeenCalled();
+    expect(harness.repo.clearWeKnoraCredential).toHaveBeenCalled();
+    expect(harness.configWriter.removeMcpServerConfig).toHaveBeenCalledWith("weknora");
+    expect(harness.service.status()).toMatchObject({ configured: false, linked: false });
   });
 });

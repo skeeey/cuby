@@ -47,19 +47,22 @@ WeKnora 侧会在 boot 时预建组织（`provisioned_orgs`）和可选组织管
 
 ### 5.1 配置
 
-主配置（`~/.cuby/config.yaml` 或 `CUBY_CONFIG`）新增顶层 section：
+> 修订（2026-12-02）：集成改为默认启用并内置托管地址 `https://weknora.cuberouter.com`；新增环境变量 `CUBY_WEKNORA_BASE_URL`（优先级：YAML `baseUrl` > 环境变量 > 内置默认）。`enabled: false` 仍是唯一的完全关闭开关。以下为修订后的约定。
+
+主配置（`~/.cuby/config.yaml` 或 `CUBY_CONFIG`）新增顶层 section（可省略，省略时用环境变量或内置默认地址）：
 
 ```yaml
 weknora:
-  baseUrl: https://weknora.example.com
-  enabled: true     # 可选；有 baseUrl 时默认 true
+  baseUrl: https://weknora.example.com   # 可选；省略时用 CUBY_WEKNORA_BASE_URL 或默认地址
+  enabled: true     # 可选；默认 true，显式 false 才关闭
 ```
 
 - 组织不需要配置：link 时取该用户 cuberouter 组织列表的第一个（单组织场景就是该组织）；没有组织时省略 `org_id`，进入个人上下文（WeKnora 的 `personal_enabled` 决定是否允许）。多组织选择后续再做。
-- **未配置或 `enabled: false` = 完全关闭**：不调用 exchange、不写 `tools.mcpServers.weknora`、不 reload；状态 `configured=false`。如果之前 link 过、后来移除配置，启动时清理旧的 `tools.mcpServers.weknora` 和当前账号的 WeKnora 凭据（并 reload），避免残留旧工具。
+- **默认启用**：未配置 `weknora` 段、配置文件不存在或 `baseUrl` 为空时，使用内置地址 `https://weknora.cuberouter.com` 并启用。**只有 `enabled: false` 是完全关闭**：不调用 exchange、不写 `tools.mcpServers.weknora`、不 reload；状态 `configured=false`。如果之前 link 过、后来显式关闭，启动时清理旧的 `tools.mcpServers.weknora` 和当前账号的 WeKnora 凭据（并 reload），避免残留旧工具。
+- `CUBY_WEKNORA_BASE_URL` 在 YAML 未提供 `baseUrl` 时生效，用于本地测试（如 `CUBY_WEKNORA_BASE_URL=http://127.0.0.1:8080`）；必须是 http/https URL，末尾 `/` 忽略。
 - `weknora` 这个 MCP server 名称归集成所有：手工配置的同名 server 会被覆盖/清理。
 
-- `readWeKnoraSettings(configPath)`：读 YAML；`baseUrl` 必须是 http/https；`orgId` 必须是正整数；配置非法时返回状态错误，不抛到启动路径。
+- `readWeKnoraSettings(configPath, env)`：读 YAML 并解析环境变量/默认地址；`baseUrl` 必须是 http/https；配置非法时返回状态错误，不抛到启动路径。
 - 当前 cuberouter 节点 id（如 `hk`）会作为 exchange 的 `node_id`；WeKnora 侧的 `cuberouter_sso.yaml` 必须配置同一个节点 id 和该组织。
 
 ### 5.2 凭据存储
@@ -175,7 +178,7 @@ interface WeKnoraIntegrationStatus {
 
 | 场景 | 行为 |
 |---|---|
-| 没有 `weknora` 配置 / `enabled: false` | 状态 `configured=false`；不调用 exchange；启动时清理旧的 `weknora` MCP server + 当前账号凭据并 reload |
+| 显式 `enabled: false` | 状态 `configured=false`；不调用 exchange；启动时清理旧的 `weknora` MCP server + 当前账号凭据并 reload |
 | 没有 cuberouter 登录态/凭据 | 状态未链接；登录流程不受影响 |
 | 没有组织 | 省略 `org_id`，进入个人上下文；WeKnora 返回 `ORG_REQUIRED` 时记录错误 |
 | exchange 返回硬性无权错误（`ORG_NOT_MEMBER`/`ORG_NOT_ALLOWED`/`ORG_INACTIVE`/`MCP_ENDPOINT_DISABLED`） | 记录状态错误；清掉当前账号的 WeKnora 凭据 + 删除 `tools.mcpServers.weknora` + reload（避免残留无效长期 token）；不影响登录 |
@@ -203,7 +206,7 @@ interface WeKnoraIntegrationStatus {
   - 组织取 `organizations[0]`；没有组织时省略 `org_id` 走个人上下文；
   - 硬性无权错误清凭据+MCP 配置+reload；瞬时错误保留旧配置并记录状态；
   - `disconnect` 删除配置和凭据；
-  - 未配置/未登录时 no-op。
+  - 未配置时使用默认地址；未登录时 no-op；显式关闭时清理。
 - 手工 E2E：本地 WeKnora（hk + yeebo）+ cuby 登录 → 检查 `~/.cuby/config.yaml` 的 `tools.mcpServers.weknora` → agent 调 `list_knowledge_bases`。
 
 ### 5.11 安全
@@ -217,7 +220,7 @@ interface WeKnoraIntegrationStatus {
 
 - 配置放主配置的顶层 `weknora:` section，而不是单独文件。
 - v1 不做桌面 UI；用本地 API 状态/重连 + 配置。
-- 未配置 `weknora` = 完全关闭；启动时清理以前 link 留下的 MCP server/凭据。
+- 默认启用并使用内置托管地址（2026-12-02 修订，原为“未配置 = 完全关闭”）；可用 `CUBY_WEKNORA_BASE_URL` 覆盖地址，用 `enabled: false` 完全关闭。
 - 登录/启动自动 link；失败只记录状态，不影响登录。
 - 非组织/非 provisioned org 用户只记 log/状态，不写 MCP；硬性无权错误清理旧配置，瞬时错误保留旧配置重试。
 - 登出删除 MCP server。

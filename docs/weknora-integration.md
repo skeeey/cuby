@@ -6,24 +6,23 @@ WeKnora 侧的配置、部署和错误码细节见 WeKnora 仓库的 `internal/e
 
 ## 1. 配置
 
-在 cuby 的主配置文件（默认 `~/.cuby/config.yaml`，启动时可用 `CUBY_CONFIG` 指定）增加顶层 `weknora` 段：
+在 cuby 的主配置文件（默认 `~/.cuby/config.yaml`，启动时可用 `CUBY_CONFIG` 指定）增加顶层 `weknora` 段；也可以不写配置文件，用环境变量指定地址：
 
 ```yaml
 weknora:
-  baseUrl: https://weknora.example.com
-  enabled: true            # 可选，默认 true
+  baseUrl: https://weknora.example.com   # 可选；省略时用 CUBY_WEKNORA_BASE_URL 或内置默认地址
+  enabled: true                          # 可选，默认 true；false 表示关闭
 ```
 
-| 字段 | 说明 |
+| 字段/变量 | 说明 |
 | --- | --- |
 | `baseUrl` | WeKnora 服务地址，必须是 `http`/`https` URL；末尾的 `/` 会被忽略。cuby 访问 `${baseUrl}/api/v1/auth/sso/cuberouter/exchange`，并写入 `${baseUrl}${url_path}` 作为 MCP 地址。 |
 | `enabled` | 可选，默认 `true`；显式设为 `false` 等同于关闭。 |
+| `CUBY_WEKNORA_BASE_URL` | 环境变量；当 YAML 没有 `baseUrl` 时生效（优先级：YAML `baseUrl` > 环境变量 > 内置默认）。必须是 `http`/`https` URL，末尾的 `/` 会被忽略。适合本地联调，例如 `CUBY_WEKNORA_BASE_URL=http://127.0.0.1:8080`。 |
 
-**未配置 = 关闭。** 满足以下任一条件时集成关闭：
+**默认启用。** 未配置 `weknora` 段、配置文件不存在或 `baseUrl` 为空时，cuby 使用内置地址 `https://weknora.cuberouter.com` 并启用集成。
 
-- 没有 `weknora` 段，或 `baseUrl` 为空；
-- 配置文件不存在（按关闭处理，不报错）；
-- `enabled: false`（优先于 `baseUrl` 校验：即使同时写了非法 `baseUrl`，也按关闭处理而不是报错）。
+**关闭。** 只有 `enabled: false` 会完全关闭（优先于 `baseUrl` 校验：即使同时写了非法 `baseUrl`，也按关闭处理而不是报错；环境变量不会重新打开）。
 
 关闭时：
 
@@ -33,16 +32,16 @@ weknora:
 
 注意：
 
-- 配置在每次 link 时重新读取（登录、启动、手动 relink）；修改 `baseUrl` 后重新登录或调用 relink 即可生效。
+- 配置在每次 link 时重新读取（登录、启动、手动 relink）；修改 `baseUrl` 或环境变量后重新登录或调用 relink 即可生效。
 - `weknora` 这个 MCP server 名称由集成独占；手工写的同名配置会被覆盖或删除。
-- `baseUrl` 不是 http/https 时不会静默关闭，而是在状态 `lastError.message` 中报告 `weknora.baseUrl must be an http(s) URL`，并保留已有的凭据和 MCP 配置。
+- `baseUrl`（YAML）或 `CUBY_WEKNORA_BASE_URL`（环境变量）不是 http/https 时不会静默关闭，而是在状态 `lastError.message` 中报告 `<来源> must be an http(s) URL`，并保留已有的凭据和 MCP 配置。
 - 配置文件存在但不可读（权限错误等）或 YAML 非法时，也不会当成“未配置”：link 会在 `lastError` 中报告错误，保留已有的凭据和 MCP 配置，不执行清理。
 
 ### 1.1 启用与回滚（cuby 侧）
 
-- **启用**：配置 `weknora.baseUrl`（可选 `enabled: true`），然后登录 cuby 或调用 `POST /api/weknora/relink`。
-- **回滚/停用**：设 `enabled: false` 或删除整个 `weknora` 段；下一次登录、启动或 relink 会清理当前账号的 WeKnora 凭据和 `tools.mcpServers.weknora`（确实删除时 reload）。cuby 本地不再使用已保存的 WeKnora/MCP token。
-- **重新启用**：恢复配置后登录或 relink，cuby 会重新 exchange 并写入 MCP 配置。
+- **启用**：默认即启用（内置托管地址 `https://weknora.cuberouter.com`）。要指向自建 WeKnora，配置 `weknora.baseUrl`（或设置 `CUBY_WEKNORA_BASE_URL`），然后登录 cuby 或调用 `POST /api/weknora/relink`。
+- **回滚/停用**：设 `enabled: false`；下一次登录、启动或 relink 会清理当前账号的 WeKnora 凭据和 `tools.mcpServers.weknora`（确实删除时 reload）。cuby 本地不再使用已保存的 WeKnora/MCP token。注意：删除整个 `weknora` 段**不会**关闭集成（会回到内置默认地址），必须显式写 `enabled: false`。
+- **重新启用**：移除 `enabled: false`（或设为 `true`）后登录或 relink，cuby 会重新 exchange 并写入 MCP 配置。
 - WeKnora 侧回滚见其 README 的「发布与回滚」：把 `enable` 改为 `false`（或删除 `cuberouter_sso.yaml`）即停止新的 exchange，已签发的 access token 最长在 TTL（默认 1h）后自然失效，不需要回滚数据库。
 
 ### 1.2 WeKnora 侧前置条件
@@ -166,7 +165,7 @@ curl -sS -X POST "$BASE/api/weknora/relink" -H "x-cuby-local-token: $TOKEN"
 
 | 字段 | 说明 |
 | --- | --- |
-| `configured` | 是否启用了集成：有非空 `baseUrl` 且 `enabled` 不为 `false`。`baseUrl` 非法时仍为 `true`，错误见 `lastError`。 |
+| `configured` | 是否启用了集成：未显式 `enabled: false`（未配置时使用内置默认地址，也算启用）。`baseUrl` 非法时仍为 `true`，错误见 `lastError`。 |
 | `linked` | 最近一次 link 是否成功（不是“当前配置是否仍可用”）；瞬时失败后为 `false`，即使已保存的凭据和 MCP 配置仍然保留。 |
 | `baseUrl` | 本次使用的 WeKnora 地址。 |
 | `organizationId` / `organizationName` | 使用的 cuberouter 组织（`organizations[0]`）；无组织（个人空间）时不出现。 |
@@ -232,12 +231,13 @@ curl -sS -X POST "$BASE/api/weknora/relink" -H "x-cuby-local-token: $TOKEN"
 | 网络错误 / 超时 / 5xx（无业务 code） | 通常否；超时为底层 `"23"` | cuby 访问不到 WeKnora，或 WeKnora 暂时不可用。 | 检查 `weknora.baseUrl`、网络和 WeKnora 服务状态；保留原配置，稍后 relink。 |
 | MCP 调用返回 401 | —（agent 侧现象，不改变 status） | MCP token 已失效：被 rotate、endpoint 被删除，或多设备互相覆盖。 | **先登出再登录**：登出会清掉本地凭据，下一次 exchange 不带 `mcp_endpoint_id`，WeKnora 会 rotate 并返回新 token。仅调用 relink 通常无效——baseUrl 未变时它会带上已存的 `mcp_endpoint_id`，WeKnora 对已存在的 endpoint 不返回新 token，cuby 会复用已存的失效 token，状态仍可能是 `linked: true`；relink 只对 endpoint 已被删除/重建的情况有效。 |
 | `requiresRestart: true` | —（状态字段） | `tools.mcpServers.weknora` 已写入，但 agent 热加载失败/不可用。 | 重启 cuby/agent；确认主配置文件里已有该 server。 |
-| `configured: false` 但已配置 | — | 配置文件不是 cuby 正在用的那个，或 `enabled: false`，或 `baseUrl` 为空。文件不可读或 YAML 非法会记录 `lastError`，不会变成“未配置”。 | 检查主配置文件与启动时的 `CUBY_CONFIG`。 |
-| `lastError.message` 为 `weknora.baseUrl must be an http(s) URL` | 否 | `baseUrl` 不是合法的 http/https URL。 | 修正配置后 relink。 |
+| `configured: false` 但已配置 | — | 配置文件不是 cuby 正在用的那个，或显式 `enabled: false`。文件不可读或 YAML 非法会记录 `lastError`，不会变成“未配置”。 | 检查主配置文件与启动时的 `CUBY_CONFIG`。 |
+| `lastError.message` 为 `weknora.baseUrl must be an http(s) URL` 或 `CUBY_WEKNORA_BASE_URL must be an http(s) URL` | 否 | 地址不是合法的 http/https URL。 | 修正配置/环境变量后 relink。 |
 | 启动时 `尚未登录 cuberouter 账号` | 是（本地 `invalid_argument`） | 启动 link 时还没有登录态。 | 正常现象；登录后会自动 link。 |
 
 ## 5. 安全
 
+- **默认会把 cuberouter access token 发给内置托管地址** `https://weknora.cuberouter.com`（每次 link 时）。如需完全自建或关闭，设置 `weknora.baseUrl` 指向自己的 WeKnora，或 `enabled: false`。
 - **MCP token 存在两处**：当前账号的 secret store（AES-256-GCM 加密的本地 SQLite，按账号隔离；密钥优先取 `CUBY_SECRET_KEY`，未设置时使用内置默认密钥材料 `Memmy local SecretStore v1`），以及主配置文件（默认 `~/.cuby/config.yaml`）的 `tools.mcpServers.weknora.headers`（agent 需要明文读取）。请按凭据保护该配置文件，不要提交到仓库；如果该 SQLite 被当作凭据材料，建议显式设置 `CUBY_SECRET_KEY`。
 - WeKnora access token 只存 secret store，不写 agent 配置。
 - `GET /api/weknora/status`、`POST /api/weknora/relink` 不返回 token；cuby 日志只打印组织/租户/endpoint id 和错误信息，不打印 token。
@@ -253,14 +253,16 @@ curl -sS -X POST "$BASE/api/weknora/relink" -H "x-cuby-local-token: $TOKEN"
 前置：WeKnora 已在本地启动，boot 已按 `provisioned_orgs` 预建 `yeebo` 组织和管理员（见 WeKnora 仓库的 `internal/extensions/cuberoutersso/DEPLOYMENT.md` §3.1）；cuby 能访问该 WeKnora 地址；手上有一个属于 yeebo 的 cuberouter hk 账号。
 
 1. **确认 WeKnora 侧就绪**：`cuberouter_sso.yaml` 的 `provisioned_orgs` 中有 `yeebo`，并用管理员账号在浏览器登录一次 WeKnora，创建一个知识库（E2E 验证用）。
-2. **配置 cuby**：在 cuby 的主配置文件（默认 `~/.cuby/config.yaml`）增加：
+2. **配置 cuby 指向本地 WeKnora**（二选一）：
+   - 环境变量（推荐联调）：启动 cuby 前设置 `CUBY_WEKNORA_BASE_URL=http://<weknora-host>:<port>`（生产用 `https://`）；
+   - 主配置文件（默认 `~/.cuby/config.yaml`）：
 
    ```yaml
    weknora:
      baseUrl: http://<weknora-host>:<port>   # 生产用 https://
    ```
 
-   重启 cuby；或保持运行，登录后调用 `POST /api/weknora/relink`。
+   两者都不设置时会使用内置默认地址 `https://weknora.cuberouter.com`。重启 cuby；或保持运行，登录后调用 `POST /api/weknora/relink`。
 3. **登录 cuby**：用 cuberouter hk 节点的 yeebo 成员账号登录（注册或登录均可）。登录响应不等待 WeKnora；等几秒让后台 link 完成。
 4. **验证 link**：
    - `GET /api/weknora/status`：`configured: true`、`linked: true`，`organizationName` 是 `yeebo`，`tenantName` 是 `yeebo`，`mcpEndpointId` 非空；
