@@ -2,8 +2,15 @@
 import { readFileSync } from "node:fs";
 import YAML from "yaml";
 
-/** Hosted WeKnora used when neither the config file nor the environment names one. */
-export const DEFAULT_WEKNORA_BASE_URL = "https://weknora.cuberouter.com";
+/**
+ * Hosted WeKnora used when neither the config file nor the environment names one.
+ *
+ * Currently the test deployment: releases are validated against it before a production domain is
+ * settled. Changing this value is the whole migration — a stored credential whose `baseUrl` no
+ * longer matches is not reused, so the next successful link exchanges for a fresh endpoint and
+ * rewrites `tools.mcpServers.weknora` on its own.
+ */
+export const DEFAULT_WEKNORA_BASE_URL = "https://test.cuberouter.com";
 
 /** Overrides `weknora.baseUrl` for builds that do not ship a config file (e.g. local testing). */
 export const WEKNORA_BASE_URL_ENV = "CUBY_WEKNORA_BASE_URL";
