@@ -1456,7 +1456,9 @@ describe("spawnNodeService 落盘与 env 注入", () => {
 
     await stopManagedChild(managed);
 
-    expect(managed.exitDescription).toBe("signal SIGKILL");
+    // Windows stops the tree with `taskkill /F`, which ends the child with an exit code instead of
+    // a signal, so the description carries the code there.
+    expect(managed.exitDescription).toBe(process.platform === "win32" ? "code 1" : "signal SIGKILL");
   });
 });
 

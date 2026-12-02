@@ -227,6 +227,11 @@ mkdir -p "$(dirname "$source_path")" "$(dirname "$legacy_path")"
 printf '#!/usr/bin/env node\n' > "$source_path"
 printf '#!/usr/bin/env bash\nexec node "/old/Memory/dist/src/cli/index.js" "$@"\n' > "$legacy_path"
 
+# Creating a symlink needs Developer Mode or elevation on Windows, so the symlink cases below only
+# run where the platform actually allows one. The .cmd and unmanaged-file cases run everywhere.
+ln -s "$source_path" "$test_home/probe.link" 2>/dev/null && symlink_ok=1 || symlink_ok=0
+rm -f "$test_home/probe.link"
+
 install_user_cli_link memmy-memory "$source_path"
 test ! -e "$legacy_path"
 test -f "$cmd_path"
@@ -239,20 +244,22 @@ if (install_user_cli_link memmy-memory "$source_path"); then
 fi
 grep -Fx 'documentation mentions Memory/dist/src/cli/index.js' "$legacy_path"
 
-rm -f "$legacy_path"
-touch "$source_path.backup"
-ln -s "$source_path.backup" "$legacy_path"
-if (install_user_cli_link memmy-memory "$source_path"); then
-  exit 1
-fi
-test -L "$legacy_path"
+if [[ "$symlink_ok" == 1 ]]; then
+  rm -f "$legacy_path"
+  touch "$source_path.backup"
+  ln -s "$source_path.backup" "$legacy_path"
+  if (install_user_cli_link memmy-memory "$source_path"); then
+    exit 1
+  fi
+  test -L "$legacy_path"
 
-rm -f "$legacy_path"
-uname() { printf '%s\n' 'Darwin'; }
-install_user_cli_link memmy-memory "$source_path"
-test -L "$legacy_path"
-test "$(readlink "$legacy_path")" = "$source_path"
-test ! -e "$cmd_path"`;
+  rm -f "$legacy_path"
+  uname() { printf '%s\n' 'Darwin'; }
+  install_user_cli_link memmy-memory "$source_path"
+  test -L "$legacy_path"
+  test "$(readlink "$legacy_path")" = "$source_path"
+  test ! -e "$cmd_path"
+fi`;
     const result = spawnSync("bash", ["-s"], { cwd: repoRoot, encoding: "utf8", input: script });
 
     expect(result.status, result.stderr || result.stdout).toBe(0);
@@ -265,7 +272,9 @@ test ! -e "$cmd_path"`;
     expect(source).toContain('ln -s "$source" "$target"');
   });
 
-  it("replaces the legacy Memory viewer CLI launcher with a development symlink", () => {
+  // The POSIX branch ends in `ln -s`, so on Windows this exercises a path the script never takes
+  // there: dev-start.sh writes a .cmd launcher instead. The .cmd branch is covered above.
+  it.skipIf(process.platform === "win32")("replaces the legacy Memory viewer CLI launcher with a development symlink", () => {
     const script = String.raw`set -euo pipefail
 test_home="$(mktemp -d)"
 trap 'rm -rf "$test_home"' EXIT
