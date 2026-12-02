@@ -323,6 +323,104 @@ describe("account local api routes", () => {
     expect(calls).toEqual([{ username: "alice", password: "short" }]);
   });
 
+  it("links the WeKnora account after a successful login", async () => {
+    const calls: string[] = [];
+    app = createServer({
+      cuberouterAccount: {
+        async login() {
+          calls.push("login");
+          return cuberouterAuthResult();
+        }
+      },
+      weknoraIntegration: {
+        async link() {
+          calls.push("link");
+          return { configured: true, linked: true };
+        }
+      }
+    });
+
+    const response = await injectJson("POST", "/api/account/login", {
+      username: "alice",
+      password: "Passw0rd1"
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(calls).toEqual(["login", "link"]);
+  });
+
+  it("links the WeKnora account after a successful registration", async () => {
+    const calls: string[] = [];
+    app = createServer({
+      cuberouterAccount: {
+        async register() {
+          calls.push("register");
+          return cuberouterAuthResult();
+        }
+      },
+      weknoraIntegration: {
+        async link() {
+          calls.push("link");
+          return { configured: true, linked: true };
+        }
+      }
+    });
+
+    const response = await injectJson("POST", "/api/account/register", {
+      username: "alice",
+      password: "Passw0rd1"
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(calls).toEqual(["register", "link"]);
+  });
+
+  it("returns the login result even when the WeKnora link fails", async () => {
+    app = createServer({
+      cuberouterAccount: {
+        async login() {
+          return cuberouterAuthResult();
+        }
+      },
+      weknoraIntegration: {
+        async link() {
+          throw new Error("weknora unavailable");
+        }
+      }
+    });
+
+    const response = await injectJson("POST", "/api/account/login", {
+      username: "alice",
+      password: "Passw0rd1"
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().session.authenticated).toBe(true);
+  });
+
+  it("disconnects WeKnora before clearing the account session on logout", async () => {
+    const calls: string[] = [];
+    app = createServer({
+      account: {
+        async logout() {
+          calls.push("logout");
+          return { ok: true };
+        }
+      },
+      weknoraIntegration: {
+        async disconnect() {
+          calls.push("disconnect");
+        }
+      }
+    });
+
+    const response = await injectJson("POST", "/api/account/logout", {});
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ ok: true });
+    expect(calls).toEqual(["disconnect", "logout"]);
+  });
+
   it("rejects an empty login password before it reaches the instance", async () => {
     app = createServer();
 
@@ -563,6 +661,32 @@ function unusedCuberouterAccount() {
     },
     async reprovisionKey() {
       throw new Error("reprovisionKey not used");
+    }
+  };
+}
+
+function cuberouterAuthResult() {
+  return {
+    session: {
+      authenticated: true,
+      isNewUser: false,
+      profile: {
+        userId: "7",
+        email: null,
+        phoneNumber: null,
+        nickname: "Alice",
+        avatarUrl: null,
+        planType: null,
+        hasFinishedGuide: null,
+        region: null,
+        registeredAt: null,
+        identityProvider: "cuberouter"
+      }
+    },
+    provisioning: {
+      apiKey: "sk-plain",
+      apiBase: "http://127.0.0.1:3000/v1",
+      model: "deepseek-flash"
     }
   };
 }

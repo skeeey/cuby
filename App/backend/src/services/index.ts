@@ -67,6 +67,10 @@ import {
   type SkillDistributionService
 } from "./skill-distribution-service.js";
 import { createTurnService, type TurnService } from "./turn-service.js";
+import {
+  createWeKnoraIntegrationService,
+  type WeKnoraIntegrationService
+} from "./weknora-integration-service.js";
 
 export interface BackendServices {
   memoryClient: MemoryClient;
@@ -76,6 +80,8 @@ export interface BackendServices {
   account: AccountService;
   /** cuberouter-backed register/login. */
   cuberouterAccount: CuberouterAccountService;
+  /** Automatic cuby → WeKnora linking. */
+  weknoraIntegration: WeKnoraIntegrationService;
   /** Integrations. */
   integrations: IntegrationService;
   /** Channels. */
@@ -212,6 +218,14 @@ export function createBackendServices(options: CreateBackendServicesOptions): Ba
     getUserId: resolveAnalyticsUserId,
     getUserMode: resolveAnalyticsUserMode,
   });
+  const cuberouterAccount = createCuberouterAccountService({
+    clientFor: (url) => createHttpCuberouterClient({ baseUrl: url, timeoutMs: options.cuberouterConfig.timeoutMs }),
+    accountSessionRepository: options.appStateStore.repositories.accountSession,
+    accountNodes: options.appStateStore.repositories.cuberouterAccountNode,
+    nodeRouter: cuberouterNodeRouter,
+    model: options.cuberouterConfig.model,
+    log: (message) => console.info(message)
+  });
 
   return {
     memoryClient: options.memoryClient,
@@ -237,12 +251,13 @@ export function createBackendServices(options: CreateBackendServicesOptions): Ba
       memmyConfigWriter: options.memmyConfigWriter,
       memoryClient: options.memoryClient
     }),
-    cuberouterAccount: createCuberouterAccountService({
-      clientFor: (url) => createHttpCuberouterClient({ baseUrl: url, timeoutMs: options.cuberouterConfig.timeoutMs }),
+    cuberouterAccount,
+    weknoraIntegration: createWeKnoraIntegrationService({
+      configPath: options.memmyConfigPath,
+      configWriter: memmyConfigWriter,
+      agentAdminClient: memmyAgentAdminClient,
       accountSessionRepository: options.appStateStore.repositories.accountSession,
-      accountNodes: options.appStateStore.repositories.cuberouterAccountNode,
-      nodeRouter: cuberouterNodeRouter,
-      model: options.cuberouterConfig.model,
+      linkContext: () => cuberouterAccount.readLinkContext(),
       log: (message) => console.info(message)
     }),
     integrations: createIntegrationService({
@@ -361,6 +376,7 @@ function createUnavailableMemmyConfigWriter(): MemmyConfigWriter {
     writeAccountModelProjection: async () => unavailable(),
     clearAccountModelProjection: async () => unavailable(),
     patchChannelConfig: async () => unavailable(),
-    patchMcpServerConfig: async () => unavailable()
+    patchMcpServerConfig: async () => unavailable(),
+    removeMcpServerConfig: async () => false
   };
 }

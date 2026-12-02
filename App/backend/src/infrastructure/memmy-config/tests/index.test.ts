@@ -1,5 +1,5 @@
 /** Current runtime config boundary tests. */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
@@ -273,3 +273,41 @@ function currentAccountCatalog(): Record<string, unknown> {
     }
   };
 }
+
+describe("removing an MCP server", () => {
+  it("removes the named server and preserves the rest of the file", async () => {
+    const target = file({
+      tools: {
+        mcpServers: {
+          composio: { type: "streamableHttp", url: "http://127.0.0.1:1/mcp/composio" },
+          weknora: {
+            type: "streamableHttp",
+            url: "https://weknora.example.com/mcp/ep-1",
+            headers: { Authorization: "Bearer x" }
+          }
+        }
+      },
+      agents: { defaults: { workspace: "/tmp/w" } }
+    });
+    const writer = createMemmyConfigWriter({ configPath: target });
+
+    await expect(writer.removeMcpServerConfig("weknora")).resolves.toBe(true);
+
+    const saved = YAML.parse(readFileSync(target, "utf8"));
+    expect(saved.tools.mcpServers).toEqual({
+      composio: { type: "streamableHttp", url: "http://127.0.0.1:1/mcp/composio" }
+    });
+    expect(saved.agents.defaults.workspace).toBe("/tmp/w");
+  });
+
+  it("returns false and leaves the file untouched when the server is absent", async () => {
+    const target = file({
+      tools: { mcpServers: { composio: { type: "streamableHttp", url: "http://x" } } }
+    });
+    const before = readFileSync(target, "utf8");
+    const writer = createMemmyConfigWriter({ configPath: target });
+
+    await expect(writer.removeMcpServerConfig("weknora")).resolves.toBe(false);
+    expect(readFileSync(target, "utf8")).toBe(before);
+  });
+});

@@ -19,6 +19,17 @@ const DEFAULT_AGENT_GATEWAY_HEALTH_PORT = 28970;
 const DEFAULT_AGENT_WEBSOCKET_PORT = 28980;
 const STARTUP_TIMEOUT_MS = 30_000;
 const MEMORY_STARTUP_TIMEOUT_MS = 120_000;
+/**
+ * Budget for the one-off migration pass that runs before any managed child starts. It is longer
+ * than the HTTP waits because that pass loads the whole agent entrypoint from a directory the build
+ * has just rewritten, and on Windows a cold first read can be stalled for a long time by an
+ * on-access scanner — the command still exits on its own once that has run.
+ */
+const MIGRATION_TIMEOUT_MS = 120_000;
+/** Lets a slow machine stretch the migration budget without a rebuild. */
+const MIGRATION_TIMEOUT_ENV = "CUBY_MIGRATION_TIMEOUT_MS";
+/** How much child output the timeout message keeps, so a stall can be located from the error. */
+const MIGRATION_OUTPUT_TAIL_CHARS = 2_000;
 const POLL_INTERVAL_MS = 250;
 const HTTP_TIMEOUT_MS = 1_000;
 const STOP_MANAGED_CHILD_GRACE_MS = 1_000;
@@ -476,6 +487,18 @@ export async function resolvePackagedRuntimeMigrationTargets(
   return { configPath, agentWorkspace: await realpath(agentWorkspace) };
 }
 
+/**
+ * Resolves the migration budget: an explicit option wins, then `CUBY_MIGRATION_TIMEOUT_MS`, then
+ * the built-in default. A malformed value is ignored rather than turned into an instant timeout,
+ * because a typo must never make the app unable to start.
+ */
+function resolveMigrationTimeoutMs(env: RuntimeEnv = process.env): number {
+  const raw = (env[MIGRATION_TIMEOUT_ENV] ?? "").trim();
+  if (!raw) return MIGRATION_TIMEOUT_MS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : MIGRATION_TIMEOUT_MS;
+}
+
 export async function runPackagedMigrationCommand(options: {
   agentEntry: string;
   configPath: string;
@@ -532,8 +555,23 @@ export async function runPackagedMigrationCommand(options: {
 
   child.stdout?.setEncoding("utf8");
   child.stderr?.setEncoding("utf8");
-  child.stdout?.on("data", (chunk) => logWriter.write(String(chunk)));
-  child.stderr?.on("data", (chunk) => logWriter.write(String(chunk)));
+  /** Last output the child produced, kept so a timeout can say where it stalled. */
+  let outputTail = "";
+  const recordOutput = (chunk: string): void => {
+    outputTail = (outputTail + chunk).slice(-MIGRATION_OUTPUT_TAIL_CHARS);
+  };
+  child.stdout?.on("data", (chunk) => {
+    const text = String(chunk);
+    logWriter.write(text);
+    recordOutput(text);
+  });
+  child.stderr?.on("data", (chunk) => {
+    const text = String(chunk);
+    logWriter.write(text);
+    recordOutput(text);
+  });
+
+  const timeoutMs = options.timeoutMs ?? resolveMigrationTimeoutMs();
 
   try {
     await new Promise<void>((resolveCommand, rejectCommand) => {
@@ -547,8 +585,12 @@ export async function runPackagedMigrationCommand(options: {
       };
       const timeout = setTimeout(() => {
         terminateProcessTreeSync(child);
-        finish(new Error(`Migration command timed out after ${options.timeoutMs ?? STARTUP_TIMEOUT_MS}ms`));
-      }, options.timeoutMs ?? STARTUP_TIMEOUT_MS);
+        const tail = outputTail.trim();
+        finish(new Error(
+          `Migration command timed out after ${timeoutMs}ms ` +
+          (tail ? `(last output: ${tail})` : "(it produced no output)")
+        ));
+      }, timeoutMs);
       timeout.unref?.();
       child.once("error", (error) => finish(
         new Error(`Migration command failed: ${error.message}`)

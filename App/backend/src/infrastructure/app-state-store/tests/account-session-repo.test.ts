@@ -564,3 +564,117 @@ describe("account session repository", () => {
     expect(after.phone).toBe("13800138000");
   });
 });
+
+describe("weknora credential", () => {
+  function upsertAccount(
+    store: ReturnType<typeof createAppStateStore>,
+    userId: string,
+    uuid: string,
+    cloudUuid: string
+  ): void {
+    store.repositories.accountSession.upsert({
+      profile: {
+        userId,
+        email: null,
+        phoneNumber: null,
+        nickname: `user-${userId}`,
+        avatarUrl: null,
+        planType: null,
+        hasFinishedGuide: null,
+        region: null,
+        registeredAt: null,
+        identityProvider: "cuberouter",
+        username: `user-${userId}`,
+        organizationName: "yeebo",
+        rawProfile: { username: `user-${userId}` }
+      },
+      uuid,
+      cloudUuid,
+      authChannel: "cuberouter"
+    });
+  }
+
+  const state = {
+    baseUrl: "https://weknora.example.com",
+    accessToken: "wk-token",
+    accessExpiresAt: 4_102_444_800,
+    tenantId: 2,
+    tenantName: "yeebo",
+    mcpEndpointId: "ep-1",
+    mcpToken: "mcp-token"
+  };
+
+  it("stores, reads and clears the WeKnora credential", () => {
+    tempDir = mkdtempSync(join(tmpdir(), "memmy-account-session-"));
+    const store = createAppStateStore({ databasePath: join(tempDir, "app.sqlite") });
+    upsertAccount(store, "7", "cuberouter:7", "jwt-a");
+
+    store.repositories.accountSession.setWeKnoraCredential(state);
+    expect(store.repositories.accountSession.getWeKnoraCredential()).toEqual(state);
+
+    store.repositories.accountSession.clearWeKnoraCredential();
+    expect(store.repositories.accountSession.getWeKnoraCredential()).toBeNull();
+    expect(store.repositories.accountSession.get().authenticated).toBe(true);
+    store.close();
+  });
+
+  it("keeps WeKnora credentials per account", () => {
+    tempDir = mkdtempSync(join(tmpdir(), "memmy-account-session-"));
+    const store = createAppStateStore({ databasePath: join(tempDir, "app.sqlite") });
+
+    upsertAccount(store, "7", "cuberouter:7", "jwt-a");
+    store.repositories.accountSession.setWeKnoraCredential(state);
+
+    upsertAccount(store, "8", "cuberouter:8", "jwt-b");
+    expect(store.repositories.accountSession.getWeKnoraCredential()).toBeNull();
+
+    expect(store.repositories.accountSession.activateByCloudUuid("jwt-a")).toBe(true);
+    expect(store.repositories.accountSession.getWeKnoraCredential()).toEqual(state);
+    store.close();
+  });
+
+  it("treats a malformed blob as absent", () => {
+    tempDir = mkdtempSync(join(tmpdir(), "memmy-account-session-"));
+    const store = createAppStateStore({ databasePath: join(tempDir, "app.sqlite") });
+    upsertAccount(store, "7", "cuberouter:7", "jwt-a");
+
+    store.secretStore.set("account:cuberouter:7:weknora-credential", "not-json", {
+      uuid: "cuberouter:7",
+      purpose: "weknora_credential"
+    });
+
+    expect(store.repositories.accountSession.getWeKnoraCredential()).toBeNull();
+    store.close();
+  });
+
+  it("treats a partial blob as absent", () => {
+    tempDir = mkdtempSync(join(tmpdir(), "memmy-account-session-"));
+    const store = createAppStateStore({ databasePath: join(tempDir, "app.sqlite") });
+    upsertAccount(store, "7", "cuberouter:7", "jwt-a");
+
+    store.secretStore.set(
+      "account:cuberouter:7:weknora-credential",
+      JSON.stringify({
+        baseUrl: "https://weknora.example.com",
+        accessToken: "wk-token",
+        accessExpiresAt: 4_102_444_800
+      }),
+      { uuid: "cuberouter:7", purpose: "weknora_credential" }
+    );
+
+    expect(store.repositories.accountSession.getWeKnoraCredential()).toBeNull();
+    store.close();
+  });
+
+  it("accepts the service-written shape with empty MCP fields", () => {
+    tempDir = mkdtempSync(join(tmpdir(), "memmy-account-session-"));
+    const store = createAppStateStore({ databasePath: join(tempDir, "app.sqlite") });
+    upsertAccount(store, "7", "cuberouter:7", "jwt-a");
+
+    const withoutMcp = { ...state, mcpEndpointId: "", mcpToken: "" };
+    store.repositories.accountSession.setWeKnoraCredential(withoutMcp);
+
+    expect(store.repositories.accountSession.getWeKnoraCredential()).toEqual(withoutMcp);
+    store.close();
+  });
+});
