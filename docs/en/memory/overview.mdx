@@ -193,6 +193,8 @@ A normal snippet is capped at 640 characters. Skills use `summary` mode by defau
 
 The main configuration file is `~/.cuby/config.yaml` unless `CUBY_CONFIG` points elsewhere. The following block lists the effective core settings and their defaults. You only need to keep fields you want to override:
 
+The top-level key is still `memmyMemory`. It is the current schema rather than a legacy alias, because it is written in user-owned `config.yaml` files. `profiles` and `activeProfile` are legacy and now rejected by the loader; place `embedding`, `summary`, and `evolution` directly under `memmyMemory`.
+
 ```yaml
 memmyMemory:
   version: 1

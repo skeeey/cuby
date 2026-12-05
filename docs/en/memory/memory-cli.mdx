@@ -16,4 +16,6 @@ cuby-memory delete <id>
 
 Connects to `http://127.0.0.1:28960` by default. Use `--url`, `--token`, `--config`, `--source`, and `--user-id` to specify the target service, authentication, calling source, and user namespace.
 
-Also supports reload-config, session open/close, turn start/complete, and raw calls.
+Also supports `install`, `upgrade`, `stop`, `service start|stop|status|repair-launcher`, `reload-config`, session open/close, turn start/complete, and raw calls.
+
+The command reports itself as `cuby-memory`, while the binary installed from the `@memmy/memory` npm package is still named `memmy-memory`. Both accept the same arguments.
