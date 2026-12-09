@@ -15,7 +15,10 @@ name: Build desktop installers
 
 on:
   push:
-    branches: [main]
+    # TEMP: the signing smoke test drives this from a feature branch because the
+    # fork's default branch predates this workflow. Drop the second entry once
+    # the change is on main.
+    branches: [main, ci/macos-signing]
   workflow_dispatch:
     inputs:
       version:
