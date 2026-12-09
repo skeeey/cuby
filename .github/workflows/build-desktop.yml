@@ -67,6 +67,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PLATFORMS: ${{ inputs.platforms }}
           INPUT_MIRROR: ${{ inputs.mirror }}
+          CUBY_TEMP_BUILD_INTEL_ON_PUSH: "1"
           SECRET_MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
           SECRET_MAC_SIGNING_ENV: ${{ secrets.MAC_SIGNING_ENV }}
           SECRET_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
@@ -106,7 +107,7 @@ jobs:
             # Intel Macs are rare now, so the x64 installer is no longer built on
             # every merge; it stays available to manual dispatch when someone
             # needs to produce one.
-            if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
+            if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] || [ "${CUBY_TEMP_BUILD_INTEL_ON_PUSH:-}" = "1" ]; then
               macos+=('{"runner":"macos-15-intel","arch":"x64"}')
             fi
           fi
