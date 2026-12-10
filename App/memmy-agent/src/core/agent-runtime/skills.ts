@@ -7,10 +7,14 @@ import { isComputerHistorySupported } from "../../tools/computer-history/platfor
 
 export const BUILTIN_SKILLS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "skills");
 export const SKILL_FRONTMATTER_RE = /^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n?/;
-// Office skills remain available in the source tree, but are not part of the
-// default packaged/runtime skill surface. A workspace skill with the same name
-// is intentionally not filtered so users can opt in explicitly.
-export const DEFAULT_DISABLED_BUILTIN_SKILLS = new Set(["docx", "pptx", "xlsx"]);
+// Built-in skills that must not appear in the packaged/runtime skill surface.
+// Office skills (docx, pptx, xlsx) used to be listed here while Computer Use
+// was a candidate. They are now shipped and enabled by default: reading and
+// editing OOXML is what users actually ask for, and their scripts only rely on
+// dependencies the agent already declares. Keeping the mechanism (rather than
+// deleting it) leaves a place to suppress a builtin again without touching the
+// loader. A workspace skill with the same name always wins over the builtin.
+export const DEFAULT_DISABLED_BUILTIN_SKILLS = new Set<string>();
 
 function isBuiltinComputerHistoryUnavailable(name: string): boolean {
   return name === "computer-history" && !isComputerHistorySupported();

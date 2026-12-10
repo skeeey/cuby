@@ -36,8 +36,39 @@ All commands are standalone Node CLIs. They write stable JSON with `--json`,
 diagnostics to stderr, and non-zero status for invalid input, missing Office,
 timeout, or unsafe preservation. The bundled renderer is resolved through
 `CUBY_OFFICE_RENDERING_ROOT`, the legacy DOCX override during migration, the
-packaged Office payload, and the source payload; it never silently falls back
-to a system PATH installation.
+packaged Office payload, and the source payload. When none of those exists it
+uses a LibreOffice/Poppler installation already present on the machine and
+reports it in the `renderer` field, so a system engine is never used silently.
+Conversion needs `soffice`; page images additionally need Poppler
+(`pdftoppm`). A partial installation is reported by naming the missing tool.
 
 See `references/workbook-workflow.md`, `references/formula-recalculation.md`,
 and `references/layout-and-preservation.md` for the full SOP.
+
+## Delivery gate
+
+Rendering is not verification. A workbook is deliverable only when every
+rendered sheet has actually been looked at.
+
+1. Render the file you intend to deliver with
+   `scripts/render_with_office.mjs --input <file> --output-dir <dir>` and list
+   the `sheet-<N>.png` images it produced.
+2. Open **every** sheet image with `read_file` and look at it. Do not infer a
+   sheet's appearance from its cell values, its JSON inspection output, or a
+   neighbouring sheet. Column widths, merged cells, and number formats that
+   read correctly in data routinely clip or collide on the rendered page.
+3. Fix what you see, then re-render. **Any edit invalidates the previous
+   review** — sheets already inspected must be inspected again against the new
+   render.
+4. Deliver only when the latest render has no unreviewed sheet and no known
+   defect.
+
+Reopening the workbook and confirming the original hash is unchanged proves
+preservation, not appearance; both are required. When formulas were added or
+changed, the render must come from the recalculated file — a render of the
+pre-recalculation workbook shows stale cached values and is not evidence.
+
+State which sheets you reviewed and what you checked when you deliver. If the
+renderer is unavailable, complete `check_workbook.mjs`, deliver, and say
+plainly that visual QA was not performed — a missing renderer is never a
+passed check.

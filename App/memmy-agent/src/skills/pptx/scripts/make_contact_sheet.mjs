@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import JSZip from "jszip";
 import { PNG } from "pngjs";
+import { hasTools, resolveSystemRenderer, systemRendererNote } from "./lib/system-renderer.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const RENDER_SCRIPT = path.join(SCRIPT_DIR, "render_with_office.mjs");
@@ -78,7 +79,15 @@ async function renderer() {
     const pdftoppm = path.join(directory, "bin", names.pdftoppm);
     if ((await fs.stat(soffice).catch(() => null))?.isFile() && (await fs.stat(pdftoppm).catch(() => null))?.isFile()) return { pdftoppm, manifest };
   }
-  throw new Error(`Office renderer bundle is unavailable for platform=${process.platform} arch=${process.arch}`);
+  const required = ["soffice", "pdftoppm"];
+  const system = resolveSystemRenderer(required);
+  if (hasTools(system, required)) {
+    const note = systemRendererNote(required, system);
+    return { pdftoppm: system.pdftoppm, manifest: note, note };
+  }
+  throw new Error(
+    `Office renderer bundle is unavailable for platform=${process.platform} arch=${process.arch}. ${systemRendererNote(required, system)}`,
+  );
 }
 
 async function deckHiddenPages(input) {

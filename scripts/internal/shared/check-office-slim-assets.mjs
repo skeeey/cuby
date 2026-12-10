@@ -4,6 +4,12 @@ import path from "node:path";
 
 // Read-only staging guard. Run before an installer/archive is built; never
 // remove source or silently discard an unexpected runtime payload here.
+//
+// The Office skills ship with the runtime; the LibreOffice/Poppler renderer
+// payload does not. No job in this repository provisions that payload, so a
+// renderer directory appearing in a staged build means something copied in a
+// tree nothing verifies. Fail closed rather than ship a half-present renderer
+// that only fails once a user asks for a page image.
 if (process.argv.length !== 3) throw new Error("Usage: check-office-slim-assets.mjs AGENT_RUNTIME_ROOT");
 const root = path.resolve(process.argv[2]);
 let hasDist = false;
@@ -15,7 +21,6 @@ try {
 if (!hasDist) throw new Error(`Runtime dist directory is missing: ${root}`);
 
 const forbidden = [
-  "dist/skills/docx", "dist/skills/pptx", "dist/skills/xlsx",
   "dist/extra-dependencies/office-rendering", "dist/extra-dependencies/docx-rendering",
 ];
 const present = forbidden.filter((relative) => {
@@ -27,5 +32,5 @@ const present = forbidden.filter((relative) => {
     return false;
   }
 });
-if (present.length) throw new Error(`Office assets must be absent from the slim runtime: ${present.join(", ")}`);
-console.log("Office slim runtime asset boundary passed");
+if (present.length) throw new Error(`Office renderer payload must be absent from the runtime: ${present.join(", ")}`);
+console.log("Office renderer asset boundary passed");

@@ -307,8 +307,8 @@ describe("SkillsLoader Computer History platform availability", () => {
   });
 });
 
-describe("SkillsLoader disabled skills", () => {
-  it("hides Office skills from the builtin surface but keeps same-named workspace skills", () => {
+describe("SkillsLoader builtin Office skills", () => {
+  it("exposes Office skills on the builtin surface by default", () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     const { workspace, builtin } = makeWorkspace();
     for (const name of ["docx", "pptx", "xlsx"]) {
@@ -318,35 +318,30 @@ describe("SkillsLoader disabled skills", () => {
     const loader = new SkillsLoader(workspace, builtin);
 
     for (const name of ["docx", "pptx", "xlsx"]) {
-      expect(loader.listSkills(false).map((entry) => entry.name)).not.toContain(name);
-      expect(loader.loadSkill(name)).toBeNull();
-      expect(loader.getAlwaysSkills()).not.toContain(name);
-      expect(loader.findExplicitSkillNames(`please use $${name}`)).not.toContain(name);
+      expect(loader.listSkills(false).map((entry) => entry.name)).toContain(name);
+      expect(loader.loadSkill(name)).toContain(`# builtin ${name}`);
+      expect(loader.getAlwaysSkills()).toContain(name);
+      expect(loader.findExplicitSkillNames(`please use $${name}`)).toContain(name);
     }
-    expect(loader.listSkills(false).map((entry) => entry.name)).toContain("computer-history");
-    expect(loader.buildSkillsSummary()).toContain("computer-history");
-    expect(loader.loadSkillsForContext(["docx", "computer-history"])).not.toContain("# builtin docx");
+    expect(loader.buildSkillsSummary()).toContain("docx");
+    expect(loader.loadSkillsForContext(["docx", "computer-history"])).toContain("# builtin docx");
     expect(loader.loadSkillsForContext(["docx", "computer-history"])).toContain("# Computer History");
-
-    const workspaceDocx = writeSkill(path.join(workspace, "skills"), "docx", {
-      body: "# workspace docx",
-    });
-    const workspaceLoader = new SkillsLoader(workspace, builtin);
-    expect(workspaceLoader.listSkills(false)).toEqual(
-      expect.arrayContaining([{ name: "docx", path: workspaceDocx, source: "workspace" }]),
-    );
-    expect(workspaceLoader.loadSkill("docx")).toContain("# workspace docx");
   });
 
-  it("only suppresses Office skills from the configured builtin root", () => {
-    const { workspace, builtin, root } = makeWorkspace();
-    const custom = path.join(root, "custom-skills");
-    const customPptx = writeSkill(custom, "pptx", { body: "# custom pptx" });
-    const loader = new SkillsLoader([path.join(workspace, "skills"), builtin, custom]);
+  it("prefers a workspace skill over the builtin of the same name", () => {
+    const { workspace, builtin } = makeWorkspace();
+    writeSkill(builtin, "pptx", { body: "# builtin pptx" });
+    const workspacePptx = writeSkill(path.join(workspace, "skills"), "pptx", {
+      body: "# workspace pptx",
+    });
+    const loader = new SkillsLoader(workspace, builtin);
 
-    expect(loader.loadSkill("pptx")).toContain("# custom pptx");
-    expect(loader.roots).toContain(custom);
-    expect(fs.readFileSync(customPptx, "utf8")).toContain("# custom pptx");
+    expect(loader.listSkills(false)).toEqual(
+      expect.arrayContaining([{ name: "pptx", path: workspacePptx, source: "workspace" }]),
+    );
+    expect(loader.loadSkill("pptx")).toContain("# workspace pptx");
+    expect(loader.loadSkill("pptx")).not.toContain("# builtin pptx");
+    expect(fs.readFileSync(workspacePptx, "utf8")).toContain("# workspace pptx");
   });
 
   it("excludes disabled skills from listSkills", () => {

@@ -65,3 +65,27 @@ pdftoppm -png $INPUT_PDF $OUTPUT_PREFIX
 - Do not deliver until the latest PNG inspection shows zero visual or formatting defects.
 - Confirm headers/footers, page numbering, and section transitions look polished.
 - Keep intermediate files organized or remove them after final approval.
+
+## Delivery gate
+
+Rendering is not verification. A PDF is deliverable only when every rendered
+page has actually been looked at.
+
+1. Render the file you intend to deliver with `pdftoppm -png` and list the page
+   images it produced.
+2. Open **every** page image with `read_file` and look at it. Do not infer a
+   page's appearance from `pdfplumber` or `pypdf` text extraction, from
+   `pdfinfo`, or from a neighbouring page. Text extraction preserves reading
+   order and loses geometry, so it cannot show clipping, overlap, or bad
+   spacing.
+3. Fix what you see, then re-render. **Any edit invalidates the previous
+   review** — pages already inspected must be inspected again against the new
+   render, because a local fix routinely reflows later pages.
+4. Deliver only when the latest render has no unreviewed page and no known
+   defect.
+
+State which pages you reviewed and what you checked when you deliver. If
+`pdftoppm` is unavailable, do not install system packages on the user's
+machine without asking; complete the text-level checks, deliver, and say
+plainly that visual QA was not performed — a missing renderer is never a
+passed check.
