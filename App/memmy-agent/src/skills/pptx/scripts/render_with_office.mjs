@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { hasTools, resolveSystemRenderer, systemRendererNote } from "./lib/system-renderer.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_ROOT = path.resolve(SCRIPT_DIR, "../../../../extra-dependencies/office-rendering");
@@ -74,10 +75,19 @@ async function resolveRenderer() {
     try {
       return await validRoot(directory, platformKey());
     } catch {
-      // Continue through explicitly ordered bundled roots. PATH is not a fallback.
+      // Continue through explicitly ordered bundled roots. A system
+      // installation is considered only after every root is rejected.
     }
   }
-  throw new Error(`Office renderer bundle is unavailable for platform=${process.platform} arch=${process.arch}. Tried: ${attempted.join(", ")}`);
+  const required = ["soffice", "pdfinfo", "pdftoppm"];
+  const system = resolveSystemRenderer(required);
+  if (hasTools(system, required)) {
+    const note = systemRendererNote(required, system);
+    return { directory: path.dirname(system.soffice), manifestPath: note, note, ...system };
+  }
+  throw new Error(
+    `Office renderer bundle is unavailable for platform=${process.platform} arch=${process.arch}. Tried: ${attempted.join(", ")}. ${systemRendererNote(required, system)}`,
+  );
 }
 
 function run(command, options, timeout) {

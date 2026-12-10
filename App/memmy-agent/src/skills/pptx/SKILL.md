@@ -61,7 +61,11 @@ Every script is a standalone Node CLI with `--help`, stable JSON on
 fallback. The renderer resolves the bundled Office payload through
 `CUBY_OFFICE_RENDERING_ROOT`, the legacy `CUBY_DOCX_RENDERING_ROOT` during
 migration, the packaged `dist/extra-dependencies/office-rendering`, and then
-the source directory. It never silently uses a system PATH installation.
+the source directory. Only when every bundled root is rejected does it fall
+back to a LibreOffice/Poppler installation already present on the machine
+(the standard application directory, then `PATH`), and it names the engine it
+picked in its output. A system renderer is never a silent substitution: if you
+see one, it is because the bundled payload was absent.
 
 See `references/deck-workflow.md`, `references/ooxml-editing.md`, and
 `references/validation-and-rendering.md` for the detailed decision tree and

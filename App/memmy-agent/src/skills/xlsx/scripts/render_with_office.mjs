@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { hasTools, resolveSystemRenderer, systemRendererNote } from "./lib/system-renderer.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CONVERT_SCRIPT = path.join(SCRIPT_DIR, "office/office_convert.mjs");
@@ -61,7 +62,18 @@ async function resolvePoppler() {
     const pdftoppm = path.join(directory, "bin", binary);
     if ((await fs.stat(pdftoppm).catch(() => null))?.isFile()) return { pdftoppm, manifest };
   }
-  throw new Error(`Office renderer bundle is unavailable for platform=${process.platform} arch=${process.arch}`);
+  // The conversion step already resolved an Office engine; rasterization only
+  // needs Poppler, so a machine with LibreOffice installed still reports what
+  // is missing instead of failing as if no renderer existed at all.
+  const required = ["pdftoppm"];
+  const system = resolveSystemRenderer(required);
+  if (hasTools(system, required)) {
+    const note = systemRendererNote(required, system);
+    return { pdftoppm: system.pdftoppm, manifest: note, note };
+  }
+  throw new Error(
+    `Office renderer bundle is unavailable for platform=${process.platform} arch=${process.arch}. ${systemRendererNote(required, system)}`,
+  );
 }
 
 async function render(options) {

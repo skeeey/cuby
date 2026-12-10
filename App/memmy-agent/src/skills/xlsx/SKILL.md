@@ -36,8 +36,11 @@ All commands are standalone Node CLIs. They write stable JSON with `--json`,
 diagnostics to stderr, and non-zero status for invalid input, missing Office,
 timeout, or unsafe preservation. The bundled renderer is resolved through
 `CUBY_OFFICE_RENDERING_ROOT`, the legacy DOCX override during migration, the
-packaged Office payload, and the source payload; it never silently falls back
-to a system PATH installation.
+packaged Office payload, and the source payload. When none of those exists it
+uses a LibreOffice/Poppler installation already present on the machine and
+reports it in the `renderer` field, so a system engine is never used silently.
+Conversion needs `soffice`; page images additionally need Poppler
+(`pdftoppm`). A partial installation is reported by naming the missing tool.
 
 See `references/workbook-workflow.md`, `references/formula-recalculation.md`,
 and `references/layout-and-preservation.md` for the full SOP.

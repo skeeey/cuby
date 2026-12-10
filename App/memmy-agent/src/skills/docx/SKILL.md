@@ -71,6 +71,13 @@ If LibreOffice is unavailable, complete structural checks with the relevant
 audits and state that visual QA could not be performed. If conversion fails for
 another reason, diagnose the renderer/profile problem before judging the DOCX.
 
+This build ships no bundled renderer payload, so `render_docx.mjs` looks for a
+LibreOffice + Poppler installation already on the machine (standard application
+directory, then `PATH`) and prints which one it used. A partial installation is
+reported by naming the missing tool — LibreOffice without Poppler can convert
+but cannot produce page images. When neither is present the script says so
+explicitly; do not report that as a document defect.
+
 For repeated comparisons, use `scripts/render_and_diff.mjs`. For a quick
 structural pass, use the audits for sections, headings, images, fields,
 footnotes, comments, tables, styles, watermarks, accessibility, or content
@@ -139,7 +146,7 @@ editing restrictions.
   reference document during inspection.
 - Prefer the bundled Node/MJS helpers and the renderer bundled with the
   application. Check the renderer bundle before relying on an optional
-  operation.
+  operation; the scripts fall back to a system installation and report it.
 - Do not claim a render or audit passed unless its output was actually checked.
 - Keep citation text human-readable; do not place internal tool tokens in the
   document.

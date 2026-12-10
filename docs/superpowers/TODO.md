@@ -335,20 +335,30 @@ invalidating the prior review. The format knowledge itself is not new —
   `skills-loader.test.ts` (now asserts the three are listed, loadable,
   reachable via `$name` and present in the summary) and
   `tests/office-slim-assets.test.ts` (11 cases).
-- [ ] **Provision the LibreOffice/Poppler renderer payload** — the delivery
-  gate is only satisfiable for `pdf` right now. `render_docx.mjs` and
-  `render_with_office.mjs` look for `extra-dependencies/office-rendering/<
-  platform>-<arch>` next to `src/` or `dist/`, and what is checked in there is
-  a 14 KB manifest with empty `sha256`/`toolVersions`; the README says release
-  packaging populates the binaries, and nothing in this repository does. So a
-  render attempt fails with "Office renderer bundle is unavailable ... missing
-  soffice, pdfinfo or pdftoppm", which the new gate turns into an honest "visual
-  QA not performed" rather than a silent pass. Fixing it means deciding how
-  ~300 MB of portable LibreOffice + Poppler is built per platform and whether
-  it rides in the installer or downloads on demand — the same decision that
-  gates the MPP plugin host below. Until then, docx/xlsx/pptx work ends at
-  create/edit/audit, and `pdf` (system `pdftoppm`) is the only format with a
-  real visual check.
+- [x] **System renderer fallback (no distribution needed)** — `render_docx.mjs`,
+  `render_with_office.mjs`, `make_contact_sheet.mjs`, `office_convert.mjs` now
+  fall back to a LibreOffice/Poppler installation already on the machine after
+  every bundled root is rejected. Standard application directories come first
+  (`/Applications/LibreOffice.app/Contents/MacOS`, `%ProgramFiles%\LibreOffice\program`,
+  `/usr/lib/libreoffice/program`), then `PATH`; the chosen engine is printed or
+  returned in `renderer`, so a system install is never a silent substitution.
+  A partial install reports the missing tool: LibreOffice alone converts to PDF
+  but cannot rasterize pages without Poppler. The shared resolver is duplicated
+  per skill (`scripts/lib/system-renderer.mjs`) because each skill directory has
+  to stay self-contained; `tests/skills/system-renderer.test.ts` fails if the
+  copies drift.
+- [ ] **Bundle the LibreOffice/Poppler payload (still open)** — the delivery
+  gate remains unsatisfiable on a machine with neither LibreOffice nor Poppler.
+  `extra-dependencies/office-rendering/<platform>-<arch>` is a 14 KB manifest
+  with empty `sha256`/`toolVersions`, and nothing in this repository populates
+  it: upstream `plugins/office/README.md` describes a Host-side runtime
+  installer (`/api/v1/plugins/office/runtimes/<target>`, size + SHA-256 + per-file
+  manifest, atomic cache, system installs preferred) that belongs to the MPP
+  plugin host, which Cuby does not have. Deciding to provision means choosing
+  between a per-platform build job (~300 MB portable LibreOffice + Poppler,
+  Windows needs the LibreOfficeKit bridge) or a second downloader. Until then,
+  docx/xlsx/pptx work ends at create/edit/audit, `pdf` uses system `pdftoppm`,
+  and users who installed LibreOffice + Poppler get real visual QA for free.
 - [ ] **MPP plugin host (only if the full Office engine is wanted)** — a
   feature project, not a sync. Two decisions gate it: whether to accept both a
   macOS seatbelt and a Windows AppContainer sandbox implementation, and how to

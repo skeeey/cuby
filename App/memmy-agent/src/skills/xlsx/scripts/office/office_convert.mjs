@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { hasTools, resolveSystemRenderer, systemRendererNote } from "../lib/system-renderer.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_ROOT = path.resolve(SCRIPT_DIR, "../../../../../extra-dependencies/office-rendering");
@@ -55,7 +56,14 @@ async function resolveRenderer() {
     const value = path.join(directory, "bin", names.soffice);
     if ((await fs.stat(value).catch(() => null))?.isFile()) return { soffice: value, manifest };
   }
-  throw new Error(`Office renderer bundle is unavailable for platform=${process.platform} arch=${process.arch}. Tried: ${tried.join(", ")}`);
+  // No bundled payload: use a LibreOffice the user already installed. The note
+  // is reported in the JSON output so the engine is never substituted silently.
+  const required = ["soffice"];
+  const system = resolveSystemRenderer(required);
+  if (hasTools(system, required)) return { soffice: system.soffice, manifest: systemRendererNote(required, system) };
+  throw new Error(
+    `Office renderer bundle is unavailable for platform=${process.platform} arch=${process.arch}. Tried: ${tried.join(", ")}. ${systemRendererNote(required, system)}`,
+  );
 }
 
 function run(command, options, timeout) {

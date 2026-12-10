@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import JSZip from "jszip";
 import { DOMParser } from "@xmldom/xmldom";
+import { hasTools, resolveSystemRenderer, systemRendererNote } from "./lib/system-renderer.mjs";
 
 const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const TWIPS_PER_INCH = 1440;
@@ -113,7 +114,6 @@ async function resolveRenderer() {
     const unpacked = asarUnpackedRoot(root);
     if (unpacked) roots.push(unpacked);
   }
-  const allowSystem = process.env.CUBY_DOCX_ALLOW_SYSTEM_RENDERER === "1";
   const attempted = [];
   for (const root of roots) {
     const directory = path.join(root, key);
@@ -140,15 +140,24 @@ async function resolveRenderer() {
     )
       return { root: directory, ...binaries };
   }
-  if (allowSystem)
+  // No bundled payload: fall back to an installation the user already has.
+  // The note travels with the renderer so the chosen engine is visible.
+  const required = ["soffice", "pdfinfo", "pdftoppm"];
+  const system = resolveSystemRenderer(required);
+  if (hasTools(system, required)) {
+    return { root: path.dirname(system.soffice), note: systemRendererNote(required, system), ...system };
+  }
+  const hint = systemRendererNote(required, system);
+  if (process.env.CUBY_DOCX_ALLOW_SYSTEM_RENDERER === "1")
     return {
       root: "system PATH",
+      note: `forced onto PATH by CUBY_DOCX_ALLOW_SYSTEM_RENDERER=1 (${hint})`,
       soffice: process.platform === "win32" ? "soffice.exe" : "soffice",
       pdfinfo: process.platform === "win32" ? "pdfinfo.exe" : "pdfinfo",
       pdftoppm: process.platform === "win32" ? "pdftoppm.exe" : "pdftoppm",
     };
   throw new Error(
-    `Office renderer bundle is unavailable for platform=${process.platform} arch=${process.arch}. Tried roots: ${attempted.join(", ") || "(none)"}. Missing soffice, pdfinfo or pdftoppm. Set CUBY_OFFICE_RENDERING_ROOT (or the legacy CUBY_DOCX_RENDERING_ROOT during migration) for a bundled parent directory, or CUBY_DOCX_ALLOW_SYSTEM_RENDERER=1 only for development diagnostics.`,
+    `Office renderer bundle is unavailable for platform=${process.platform} arch=${process.arch}. Tried roots: ${attempted.join(", ") || "(none)"}. Missing soffice, pdfinfo or pdftoppm. ${hint}. Set CUBY_OFFICE_RENDERING_ROOT (or the legacy CUBY_DOCX_RENDERING_ROOT during migration) for a bundled parent directory, or CUBY_DOCX_ALLOW_SYSTEM_RENDERER=1 only for development diagnostics.`,
   );
 }
 function rendererEnv(profile) {
@@ -398,6 +407,8 @@ async function main() {
     outputArg || path.join(path.dirname(input), path.basename(input, path.extname(input))),
   );
   const renderer = await resolveRenderer();
+  // Never let a system renderer substitute silently: say which one ran.
+  if (renderer.note) console.log(`[render_docx] ${renderer.note}`);
   let dpi = dpiArg;
   if (dpi == null) {
     try {
