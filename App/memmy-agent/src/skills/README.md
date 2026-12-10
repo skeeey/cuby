@@ -25,6 +25,7 @@ Runtime metadata uses memmy-agent's own `metadata.memmy` namespace.
 | Skill                     | Description                                                                                                                         |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `agent-memory-onboarding` | Connect an explicitly named local agent, install its Memory integration, import initial history, and save an automatic-sync recipe. |
+| `computer-use`           | Operate native apps and web pages through the Open Computer Use desktop tools and the Playwright browser tools.                     |
 | `cron`                    | Schedule reminders and recurring tasks.                                                                                             |
 | `github`                  | Work with issues, pull requests, CI runs, and the GitHub API through the `gh` CLI.                                                  |
 | `goal`                    | Manage sustained objectives with explicit goal state and completion.                                                                |

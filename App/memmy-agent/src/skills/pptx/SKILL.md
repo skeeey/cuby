@@ -66,3 +66,30 @@ the source directory. It never silently uses a system PATH installation.
 See `references/deck-workflow.md`, `references/ooxml-editing.md`, and
 `references/validation-and-rendering.md` for the detailed decision tree and
 failure semantics.
+
+## Delivery gate
+
+Rendering is not verification. A deck is deliverable only when every rendered
+slide has actually been looked at.
+
+1. Render the file you intend to deliver with
+   `scripts/render_with_office.mjs --input <deck> --output-dir <dir>
+   --convert-to pdf --headless` and list the `page-<N>.png` images it produced.
+2. Open **every** slide image with `read_file` and look at it. Do not infer a
+   slide's appearance from its OOXML, its checker output, or a neighbouring
+   slide. Text overflow, overlap, and low contrast are invisible to the
+   checker and obvious in the image.
+3. Fix what you see, then re-render. **Any edit invalidates the previous
+   review** — slides already inspected must be inspected again against the new
+   render, because a text edit can reflow an entire slide.
+4. Deliver only when the latest render has no unreviewed slide and no known
+   defect.
+
+A contact sheet from `make_contact_sheet.mjs` is an orientation aid for
+spotting gross layout problems across many slides. It downsamples, so it
+cannot show clipped text, missing glyphs, or contrast failures — it never
+substitutes for opening each page image at full size.
+
+State which slides you reviewed and what you checked when you deliver. If the
+renderer is unavailable, complete `check_deck.mjs`, deliver, and say plainly
+that visual QA was not performed — a missing renderer is never a passed check.

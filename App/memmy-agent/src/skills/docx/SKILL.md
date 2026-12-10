@@ -76,6 +76,26 @@ structural pass, use the audits for sections, headings, images, fields,
 footnotes, comments, tables, styles, watermarks, accessibility, or content
 controls as applicable.
 
+## Delivery gate
+
+Rendering is not verification. A document is deliverable only when every
+rendered page has actually been looked at.
+
+1. Render the file you intend to deliver and list the `page-<N>.png` images it
+   produced.
+2. Open **every** page image with `read_file` and look at it. Do not infer a
+   page's appearance from its XML, its extracted text, or a neighbouring page.
+3. Fix what you see, then re-render. **Any edit invalidates the previous
+   review** — pages already inspected must be inspected again against the new
+   render, because a local fix routinely reflows later pages.
+4. Deliver only when the latest render has no unreviewed page and no known
+   defect.
+
+State which pages you reviewed and what you checked when you deliver. If the
+renderer is unavailable, complete the structural audits, deliver, and say
+plainly that visual QA was not performed — a missing renderer is never a
+passed check.
+
 ## New documents and major rewrites
 
 When no supplied template controls the design, choose exactly one preset from
