@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 
-// Keep Office source available for future work, but do not ship or advertise
-// its built-in skills in the v1.1.6 Computer Use candidate.
-const excludedOfficeSkills = ["docx", "pptx", "xlsx"];
-const excludedSkillRoots = new Set(excludedOfficeSkills.map((skill) => path.resolve("src", "skills", skill)));
+// The Office skills (docx, pptx, xlsx) ship with the runtime. They were
+// excluded while Computer Use was in candidate status; their scripts only need
+// dependencies the agent already declares (exceljs, jszip, pngjs,
+// @xmldom/xmldom), so keeping them out removed working capability rather than
+// protecting anything.
 
 const staleDirectories = [
   "dist/skills/goal",
@@ -31,8 +32,10 @@ const staleFiles = [
 
 for (const target of staleDirectories) fs.rmSync(target, { recursive: true, force: true });
 for (const target of staleFiles) fs.rmSync(target, { force: true });
-// Remove earlier Office-enabled outputs as well as excluding fresh copies.
-for (const skill of excludedOfficeSkills) {
+// cpSync merges into an existing directory, so a file dropped from a skill
+// would otherwise linger in dist from an earlier build. Clear the Office skill
+// outputs before copying them back.
+for (const skill of ["docx", "pptx", "xlsx"]) {
   fs.rmSync(path.join("dist", "skills", skill), { recursive: true, force: true });
 }
 
@@ -43,12 +46,15 @@ for (const source of ["src/templates", "src/skills", "src/tools"]) {
   const destination = path.join("dist", path.relative("src", source));
   fs.cpSync(source, destination, {
     recursive: true,
-    filter: (entry) => !excludedSkillRoots.has(path.resolve(entry))
-      && !entry.endsWith(".ts") && path.basename(entry) !== ".gitkeep",
+    filter: (entry) => !entry.endsWith(".ts") && path.basename(entry) !== ".gitkeep",
   });
 }
 
 // Both current and pre-migration renderers can survive an incremental build.
+// Nothing in this repository provisions that payload — the checked-in
+// manifests carry empty hashes and the release job that would fill them does
+// not exist here. Whoever implements provisioning has to revisit this
+// deletion, or the staged binaries are dropped on the next build.
 for (const renderer of ["office-rendering", "docx-rendering"]) {
   fs.rmSync(path.join("dist", "extra-dependencies", renderer), {
     recursive: true,

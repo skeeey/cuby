@@ -38,13 +38,25 @@ describe("document skill CLIs", () => {
     expect(missingXlsx.stdout).toContain('"ok":false');
   });
 
-  it("preserves Office source CLIs without distributing their skills by default", () => {
+  it("distributes the Office skills with their entry points", () => {
     const skills = ["docx", "pptx", "xlsx"];
     const sources = skills.map((skill) => fs.readFileSync(path.join(root, "src/skills", skill, "SKILL.md"), "utf8"));
-    execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "--ignore-scripts", "build"], { cwd: root, env: buildEnv, stdio: "pipe" });
+    // Windows cannot execFileSync a .cmd shim, so route npm through cmd.exe.
+    execFileSync(
+      process.platform === "win32" ? (process.env.ComSpec ?? "cmd.exe") : "npm",
+      process.platform === "win32"
+        ? ["/d", "/s", "/c", "npm.cmd run --ignore-scripts build"]
+        : ["run", "--ignore-scripts", "build"],
+      { cwd: root, env: buildEnv, stdio: "pipe" },
+    );
     for (const [index, skill] of skills.entries()) {
-      expect(fs.existsSync(path.join(root, "dist/skills", skill))).toBe(false);
+      expect(fs.existsSync(path.join(root, "dist/skills", skill, "SKILL.md"))).toBe(true);
+      expect(fs.existsSync(path.join(root, "dist/skills", skill, "scripts"))).toBe(true);
+      // The build copies, it never rewrites the source.
       expect(fs.readFileSync(path.join(root, "src/skills", skill, "SKILL.md"), "utf8")).toBe(sources[index]);
     }
+    // The renderer payload is still absent: nothing in this repository
+    // provisions LibreOffice or Poppler.
+    expect(fs.existsSync(path.join(root, "dist/extra-dependencies/office-rendering"))).toBe(false);
   }, 60_000);
 });

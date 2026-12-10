@@ -9,9 +9,6 @@ directories:
 files:
   - dist/**/*
   - package.json
-  - "!dist/runtime/memmy-agent/dist/skills/docx{,/**}"
-  - "!dist/runtime/memmy-agent/dist/skills/pptx{,/**}"
-  - "!dist/runtime/memmy-agent/dist/skills/xlsx{,/**}"
   - "!dist/runtime/memmy-agent/dist/extra-dependencies/office-rendering{,/**}"
   - "!dist/runtime/memmy-agent/dist/extra-dependencies/docx-rendering{,/**}"
   - "!**/node_modules/open-computer-use/dist/linux/**"

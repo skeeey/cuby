@@ -9,10 +9,10 @@ import { FileMatcher } from "app-builder-lib/out/fileMatcher.js";
 
 const checker = fileURLToPath(new URL("../../../../scripts/internal/shared/check-office-slim-assets.mjs", import.meta.url));
 const roots: string[] = [];
-const excluded = [
-  "dist/skills/docx", "dist/skills/pptx", "dist/skills/xlsx",
+const unprovisioned = [
   "dist/extra-dependencies/office-rendering", "dist/extra-dependencies/docx-rendering",
 ];
+const shippedSkills = ["docx", "pptx", "xlsx"];
 
 function fixture(): string {
   const root = mkdtempSync(join(tmpdir(), "memmy-office-slim-"));
@@ -25,25 +25,31 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-describe("Office slim runtime boundary", () => {
+describe("Office runtime asset boundary", () => {
   it("accepts a clean runtime without creating an installer", () => {
     expect(() => execFileSync(process.execPath, [checker, fixture()], { stdio: "pipe" })).not.toThrow();
   });
 
-  it.each(excluded)("rejects a stale Office asset directory: %s", (relative) => {
+  it("accepts a runtime that ships the Office skills", () => {
+    const root = fixture();
+    for (const skill of shippedSkills) mkdirSync(join(root, "dist/skills", skill), { recursive: true });
+    expect(() => execFileSync(process.execPath, [checker, root], { stdio: "pipe" })).not.toThrow();
+  });
+
+  it.each(unprovisioned)("rejects an unprovisioned renderer payload: %s", (relative) => {
     const root = fixture();
     mkdirSync(join(root, relative), { recursive: true });
     expect(() => execFileSync(process.execPath, [checker, root], { stdio: "pipe" }))
-      .toThrow(/Office assets must be absent/);
+      .toThrow(/Office renderer payload must be absent/);
   });
 
-  it("rejects a dangling Office asset symlink", () => {
+  it("rejects a dangling renderer payload symlink", () => {
     const root = fixture();
-    const entry = join(root, "dist/skills/docx");
+    const entry = join(root, "dist/extra-dependencies/office-rendering");
     mkdirSync(dirname(entry), { recursive: true });
-    symlinkSync(join(root, "missing-skill"), entry, "junction");
+    symlinkSync(join(root, "missing-payload"), entry, "junction");
     expect(() => execFileSync(process.execPath, [checker, root], { stdio: "pipe" }))
-      .toThrow(/Office assets must be absent/);
+      .toThrow(/Office renderer payload must be absent/);
   });
 
   it("fails closed for a missing runtime root", () => {
@@ -54,12 +60,14 @@ describe("Office slim runtime boundary", () => {
   it.each([
     "electron-builder.yml", "electron-builder.unsigned.yml",
     "electron-builder.win.yml", "electron-builder.win.unsigned.yml",
-  ])("%s excludes Office assets while keeping Computer Use", (name) => {
+  ])("%s ships Office skills but excludes the renderer payload", (name) => {
     const root = fixture();
     const config = parse(readFileSync(new URL(`../${name}`, import.meta.url), "utf8"));
     const filter = new FileMatcher(root, join(root, "target"), (value: string) => value, config.files).createFilter();
-    const excludedFiles = excluded.map((relative) => `dist/runtime/memmy-agent/${relative}/asset.bin`);
+    const excludedFiles = unprovisioned.map((relative) => `dist/runtime/memmy-agent/${relative}/bin/soffice`);
     const includedFiles = [
+      ...shippedSkills.map((skill) => `dist/runtime/memmy-agent/dist/skills/${skill}/SKILL.md`),
+      "dist/runtime/memmy-agent/dist/skills/docx/scripts/render_docx.mjs",
       "dist/runtime/memmy-agent/dist/skills/computer-history/SKILL.md",
       "dist/runtime/memmy-agent/dist/tools/computer-history/mac/human-recorder.swift",
       "dist/runtime/memmy-agent/dist/tools/computer-use/open-computer-use-binary.js",
@@ -74,7 +82,7 @@ describe("Office slim runtime boundary", () => {
     }
   });
 
-  it("all platform staging scripts enforce the same Office-free boundary", () => {
+  it("all platform staging scripts enforce the same renderer-free boundary", () => {
     for (const [name, runtime] of [
       ["mac/build-dmg.sh", "$RUNTIME_DIR/memmy-agent"],
       ["win/build-nsis.sh", "$RUNTIME_DIR/memmy-agent"],

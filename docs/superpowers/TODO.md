@@ -308,14 +308,47 @@ invalidating the prior review. The format knowledge itself is not new —
   `read_file` accepts images (`filesystem.ts:14` `IMAGE_EXTS` covers
   `.png/.jpg/.jpeg/.gif/.webp`, converted to a base64 `image_url` at lines
   653-657).
-- [ ] **Decide whether Office skills ship enabled** — `skills.ts:13` sets
-  `DEFAULT_DISABLED_BUILTIN_SKILLS = new Set(["docx", "pptx", "xlsx"])`, so
-  only `pdf` is on by default and the delivery gate above stays dormant for
-  the other three until a user opts in. The comment says these skills "remain
-  available in the source tree, but are not part of the default
-  packaged/runtime skill surface". Enabling them is a product call about
-  package size, skills-summary length, and whether the model should reach for
-  Office unprompted. Left unchanged.
+- [x] **Ship the Office skills enabled** — done 2026-12-10. Three separate
+  layers kept them out, not one flag:
+  1. `copy-build-assets.mjs` filtered `docx`/`pptx`/`xlsx` out of the
+     `src/skills` → `dist/skills` copy and deleted any earlier output.
+  2. `skills.ts` listed the same three in `DEFAULT_DISABLED_BUILTIN_SKILLS`,
+     which `listSkills` and `loadSkill` both consult. The constant stays as an
+     empty set rather than being deleted, so the mechanism is still there.
+  3. All four `electron-builder*.yml` carried `!dist/runtime/.../skills/{docx,
+     pptx,xlsx}` exclusions, and the staging guard
+     `check-office-slim-assets.mjs` failed the build if any of them appeared.
+
+  All three are now open. The copy step still clears `dist/skills/<skill>`
+  before copying, because `cpSync` merges: without that, a file dropped from a
+  skill would linger in `dist` from an earlier build. The guard survives but
+  now checks only `dist/extra-dependencies/{office,docx}-rendering`, and the
+  builder configs keep the same two renderer exclusions.
+
+  This is a real capability gain, not a formality: the scripts only need
+  dependencies the agent already declares (`exceljs`, `jszip`, `pngjs`,
+  `@xmldom/xmldom`, `pptxgenjs`), and 30+ of the 49 Office scripts are pure
+  OOXML work. Verified end to end from `dist/skills`: `inspect_workbook`,
+  `check_workbook` and `check_formula_rules` read a generated workbook with a
+  formula and report correctly. Tests updated where they pinned the old
+  behaviour: `build-assets.test.ts`, `office-skills.test.ts`,
+  `skills-loader.test.ts` (now asserts the three are listed, loadable,
+  reachable via `$name` and present in the summary) and
+  `tests/office-slim-assets.test.ts` (11 cases).
+- [ ] **Provision the LibreOffice/Poppler renderer payload** — the delivery
+  gate is only satisfiable for `pdf` right now. `render_docx.mjs` and
+  `render_with_office.mjs` look for `extra-dependencies/office-rendering/<
+  platform>-<arch>` next to `src/` or `dist/`, and what is checked in there is
+  a 14 KB manifest with empty `sha256`/`toolVersions`; the README says release
+  packaging populates the binaries, and nothing in this repository does. So a
+  render attempt fails with "Office renderer bundle is unavailable ... missing
+  soffice, pdfinfo or pdftoppm", which the new gate turns into an honest "visual
+  QA not performed" rather than a silent pass. Fixing it means deciding how
+  ~300 MB of portable LibreOffice + Poppler is built per platform and whether
+  it rides in the installer or downloads on demand — the same decision that
+  gates the MPP plugin host below. Until then, docx/xlsx/pptx work ends at
+  create/edit/audit, and `pdf` (system `pdftoppm`) is the only format with a
+  real visual check.
 - [ ] **MPP plugin host (only if the full Office engine is wanted)** — a
   feature project, not a sync. Two decisions gate it: whether to accept both a
   macOS seatbelt and a Windows AppContainer sandbox implementation, and how to

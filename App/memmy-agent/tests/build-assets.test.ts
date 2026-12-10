@@ -11,7 +11,7 @@ const buildEnv = {
 };
 
 describe("build runtime assets", () => {
-  it("excludes Office skills and removes stale renderer payload without deleting source", () => {
+  it("copies Office skills while removing stale renderer payload", () => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "memmy-slim-assets-"));
     const write = (relativePath: string, content: string) => {
       const file = path.join(fixture, relativePath);
@@ -20,8 +20,8 @@ describe("build runtime assets", () => {
     };
     try {
       for (const skill of ["docx", "pptx", "xlsx"]) {
-        write(`src/skills/${skill}/SKILL.md`, `preserved ${skill} source`);
-        write(`src/skills/${skill}/scripts/render.mjs`, "preserved script");
+        write(`src/skills/${skill}/SKILL.md`, `shipped ${skill} source`);
+        write(`src/skills/${skill}/scripts/render.mjs`, "shipped script");
         write(`dist/skills/${skill}/old-asset.bin`, "stale asset");
       }
       write("src/skills/pptx/schemas/SCHEMA-MANIFEST.json", "{}");
@@ -37,11 +37,14 @@ describe("build runtime assets", () => {
       });
 
       for (const skill of ["docx", "pptx", "xlsx"]) {
-        expect(fs.existsSync(path.join(fixture, "dist/skills", skill))).toBe(false);
+        // Copied, and the stale asset from an earlier build is gone with it.
+        expect(fs.readFileSync(path.join(fixture, "dist/skills", skill, "SKILL.md"), "utf8"))
+          .toBe(`shipped ${skill} source`);
+        expect(fs.readFileSync(path.join(fixture, "dist/skills", skill, "scripts/render.mjs"), "utf8"))
+          .toBe("shipped script");
+        expect(fs.existsSync(path.join(fixture, "dist/skills", skill, "old-asset.bin"))).toBe(false);
         expect(fs.readFileSync(path.join(fixture, "src/skills", skill, "SKILL.md"), "utf8"))
-          .toBe(`preserved ${skill} source`);
-        expect(fs.readFileSync(path.join(fixture, "src/skills", skill, "scripts/render.mjs"), "utf8"))
-          .toBe("preserved script");
+          .toBe(`shipped ${skill} source`);
       }
       for (const renderer of ["office-rendering", "docx-rendering"]) {
         expect(fs.existsSync(path.join(fixture, "dist/extra-dependencies", renderer))).toBe(false);
@@ -49,6 +52,7 @@ describe("build runtime assets", () => {
       for (const retained of [
         "skills/computer-history/SKILL.md", "skills/skill-creator/SKILL.md",
         "templates/agent/example.md", "tools/computer-history/mac/human-recorder.swift",
+        "skills/pptx/schemas/SCHEMA-MANIFEST.json",
       ]) expect(fs.existsSync(path.join(fixture, "dist", retained))).toBe(true);
     } finally {
       fs.rmSync(fixture, { recursive: true, force: true });
@@ -103,9 +107,13 @@ describe("build runtime assets", () => {
     expect(fs.existsSync(renderingRoot)).toBe(false);
     expect(fs.existsSync(path.join(root, "dist/extra-dependencies/docx-rendering"))).toBe(false);
     for (const skill of ["docx", "pptx", "xlsx"]) {
-      expect(fs.existsSync(path.join(root, "dist/skills", skill))).toBe(false);
+      expect(fs.existsSync(path.join(root, "dist/skills", skill, "SKILL.md"))).toBe(true);
       expect(fs.existsSync(path.join(root, "src/skills", skill, "SKILL.md"))).toBe(true);
     }
+    // Scripts travel with the skill, and the Office-only payload does not.
+    expect(fs.existsSync(path.join(root, "dist/skills/docx/scripts/render_docx.mjs"))).toBe(true);
+    expect(fs.existsSync(path.join(root, "dist/skills/xlsx/scripts/render_with_office.mjs"))).toBe(true);
+    expect(fs.existsSync(path.join(root, "dist/skills/pptx/scripts/render_with_office.mjs"))).toBe(true);
 
     const tmuxScript = path.join(root, "dist/skills/tmux/scripts/find-sessions.sh");
     expect(fs.existsSync(tmuxScript)).toBe(true);
