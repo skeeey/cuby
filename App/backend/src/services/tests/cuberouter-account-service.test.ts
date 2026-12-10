@@ -420,9 +420,11 @@ describe("cuberouter account service", () => {
     expect(result.provisioning.apiBase).toBe("https://hk.example/v1");
   });
 
-  it("tries the line the caller picked first, and still falls back", async () => {
-    // The picker is on the login form too: an account lives on one line, and the visitor knows
-    // which. The fallback stays, because a wrong pick and a wrong password look identical.
+  it("keeps the line the caller picked and reports its refusal, without trying the other", async () => {
+    // The picker is on the login form too, and the pick is final: the two deployments hold
+    // separate accounts, so a silent fallback would sign the visitor in somewhere they did not
+    // choose. A wrong pick and a wrong password look identical on the instance, so the refusal it
+    // answers with is exactly what the form has to show.
     const attempts: string[] = [];
     const service = createTestService({
       nodes: TWO_NODES,
@@ -435,9 +437,10 @@ describe("cuberouter account service", () => {
       }
     });
 
-    await service.login({ username: "alice", password: "Passw0rd1", nodeId: "hk" });
+    await expect(service.login({ username: "alice", password: "Passw0rd1", nodeId: "hk" }))
+      .rejects.toMatchObject({ message: "用户名或密码错误", code: "invalid_argument" });
 
-    expect(attempts).toEqual(["https://hk.example", "https://cn.example"]);
+    expect(attempts).toEqual(["https://hk.example"]);
   });
 
   it("ignores a picked line that is not in the table", async () => {
@@ -592,6 +595,23 @@ describe("cuberouter account service", () => {
     const service = createTestService({ nodes: TWO_NODES, probeDefaultNodeId: null });
 
     await expect(service.probeNodes()).resolves.toMatchObject({ nodes: ["cn", "hk"], defaultNodeId: "hk" });
+  });
+
+  it("preselects the line this machine already knows, ahead of the measured one", async () => {
+    // Login no longer falls back, so this preselection is exactly what the next submit will use:
+    // offering the faster line to an account that lives on the other one would answer "wrong
+    // credentials" to a correct password. A known line also makes the probe pointless, so it is
+    // not even sent.
+    const probes: number[] = [];
+    const service = createTestService({
+      nodes: TWO_NODES,
+      preferredNodeId: "hk",
+      probeDefaultNodeId: "cn",
+      onProbe: () => probes.push(1)
+    });
+
+    await expect(service.probeNodes()).resolves.toMatchObject({ nodes: ["cn", "hk"], defaultNodeId: "hk" });
+    expect(probes).toEqual([]);
   });
 
   it("never names a line the table does not have, and says so plainly when there is none", async () => {

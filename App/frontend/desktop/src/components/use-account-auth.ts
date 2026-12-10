@@ -3,7 +3,7 @@ import type { CuberouterAuthResult } from "@memmy/local-api-contracts";
 import { useCallback, useEffect, useState } from "react";
 import { ApiRequestError } from "../api/http.js";
 import { useApiClients } from "../app/providers.js";
-import type { MessageKey } from "../i18n/messages.js";
+import { nodeDisplayName, type MessageKey } from "../i18n/messages.js";
 import { useTranslation } from "../i18n/use-translation.js";
 
 export interface AuthFeedback {
@@ -118,12 +118,22 @@ type AuthTranslate = (key: MessageKey, values?: Record<string, string | number>)
  * Prefers the server's own business message, and falls back to translated copy for
  * anything technical: transport failures ("Failed to fetch"), schema errors, and
  * `internal` envelopes are not user-facing text.
+ *
+ * `line` names the deployment that answered. A refusal is always about one line — "wrong
+ * password" and "this line has no such account" are the same sentence on the instance — so the
+ * user has to be told which line said it, or a settled line choice is indistinguishable from a
+ * mistyped password.
  */
-export function toFeedbackText(error: unknown, t: AuthTranslate): string {
-  if (error instanceof ApiRequestError && error.code !== null && error.code !== "internal") {
-    return error.message || t("account.error.requestFailed");
-  }
-  return t("account.error.requestFailed");
+export function toFeedbackText(
+  error: unknown,
+  t: AuthTranslate,
+  line?: string
+): string {
+  const text =
+    error instanceof ApiRequestError && error.code !== null && error.code !== "internal"
+      ? error.message || t("account.error.requestFailed")
+      : t("account.error.requestFailed");
+  return line ? t("account.error.onLine", { line, message: text }) : text;
 }
 
 export interface UseAccountAuthResult {
@@ -185,8 +195,9 @@ export function useEmailVerificationCode(): UseEmailVerificationCodeResult {
         setSecondsLeft(EMAIL_CODE_COOLDOWN_SECONDS);
         return { ok: true };
       } catch (error) {
-        // Keeps the instance's own copy (a throttled send answers with "wait N seconds").
-        return { ok: false, text: toFeedbackText(error, t) };
+        // Keeps the instance's own copy (a throttled send answers with "wait N seconds"), and
+        // says which line refused: the code is instance-local, so the line is the actionable part.
+        return { ok: false, text: toFeedbackText(error, t, nodeId ? nodeDisplayName(nodeId, t) : undefined) };
       } finally {
         setSending(false);
       }
@@ -231,7 +242,11 @@ export function useAccountAuth(): UseAccountAuthResult {
           ? await clients.account.register(credentials)
           : await clients.account.login(credentials);
       } catch (error) {
-        setFeedback({ text: toFeedbackText(error, t), tone: "error" });
+        // The line the submit went to is part of the answer: the instance says "wrong
+        // credentials" for a bad password and for an account it does not hold alike, so without
+        // the line name a settled choice reads as a typo.
+        const line = validation.nodeId ? nodeDisplayName(validation.nodeId, t) : undefined;
+        setFeedback({ text: toFeedbackText(error, t, line), tone: "error" });
         return null;
       } finally {
         setPending(false);

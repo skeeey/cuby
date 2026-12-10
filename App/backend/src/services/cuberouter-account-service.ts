@@ -127,7 +127,7 @@ export interface CuberouterAccountService {
     /** Node id to base URL, used by the desktop to identify endpoints it owns. */
     nodeUrls: Record<string, string>;
   }>;
-  /** Measures every line and reports which one a first registration should use. */
+  /** The configured lines plus the one the auth form should preselect. */
   probeNodes(): Promise<{ nodes: string[]; defaultNodeId: string | null }>;
   /** Context for the WeKnora link: the current line, a fresh token and the caller's organizations. */
   readLinkContext(): Promise<{
@@ -239,15 +239,23 @@ export function createCuberouterAccountService(
   }
 
   /**
-   * Login candidates, most likely first: the remembered line, the current line, then the
-   * probed default and the build's fallback. Only the first two are tried — the two deployments
-   * hold separate accounts, so a third attempt would only add latency and login rate-limit risk.
+   * The lines a login may try, in order.
+   *
+   * A caller that names a configured line has already decided where the account lives, and that
+   * decision is kept: the two deployments hold separate accounts, so falling back to the other one
+   * would sign the user in somewhere they did not choose — and say nothing about it. Only a caller
+   * without a pick gets the remembered-then-probed order below.
    */
   async function loginOrder(username: string, pickedNodeId?: string): Promise<string[]> {
     const inTable = (nodeId: string | null | undefined): nodeId is string =>
       Boolean(nodeId) && options.nodeRouter.getNodeUrl(nodeId!) !== null;
+    // An id that is not configured is ignored rather than rejected: the desktop can only offer the
+    // lines it was told about, and a stale one must not block a login this build can still serve.
+    if (inTable(pickedNodeId)) {
+      return [pickedNodeId];
+    }
+
     const known = [
-      pickedNodeId,
       options.accountNodes.get(username),
       await options.nodeRouter.getPreferredNodeId()
     ].filter(inTable);
@@ -707,9 +715,16 @@ export function createCuberouterAccountService(
 
     async probeNodes() {
       const nodes = options.nodeRouter.listNodes().map((node) => node.id);
-      // The UI preselects whatever this returns, so the fallback (nothing reachable → the
-      // build's default line) is applied here rather than left for the caller to guess.
-      return { nodes, defaultNodeId: withFallback((await options.nodeRouter.probe()).defaultNodeId) };
+      // The panel preselects whatever this answers, and login no longer falls back (see
+      // `loginOrder`): a remembered line has to be offered first, or the preselection would point
+      // at a deployment the account was never on and the first submit would read as a bad password.
+      // With nothing remembered the probe decides, and the build's fallback covers a dead probe.
+      const preferred = await options.nodeRouter.getPreferredNodeId();
+      const remembered = options.nodeRouter.getNodeUrl(preferred ?? "") ? preferred : null;
+      return {
+        nodes,
+        defaultNodeId: remembered ?? withFallback((await options.nodeRouter.probe()).defaultNodeId)
+      };
     },
 
     readLinkContext: asApiErrors(async () => {
