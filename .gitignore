@@ -35,3 +35,7 @@ Memory/src/agent-source/integration/workspace-bridge/cuby-workspace-bridge.mjs
 /deliver/
 
 test.keys
+
+# App Store Connect / code-signing keys kept next to the repo while packaging.
+# They must never be committed: `.p8` is a private key, not a config file.
+*.p8
