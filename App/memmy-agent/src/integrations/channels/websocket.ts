@@ -9,11 +9,14 @@ import path from "node:path";
 import { lookup as lookupMime } from "mime-types";
 import {
   AppListRequestSchema,
+  AppManifestError,
   ModelCapabilitySchema,
   ModelEndpointProtocolSchema,
 } from "@memmy/local-api-contracts";
 import { requestMcpReload } from "../../core/agent-runtime/tools/mcp.js";
 import { normalizeWebuiAppContext } from "../../apps/context.js";
+import { AppInstallError, installAppPackage } from "../../apps/install.js";
+import { resolveAppRoots } from "../../apps/roots.js";
 import { safeAttachmentName } from "./attachment-name.js";
 import { BaseChannel, type ChannelHandleMessageOptions } from "./base.js";
 import {
@@ -298,6 +301,11 @@ const DISPLAY_MEDIA_RESPONSE_MIMES = new Set([...IMAGE_MIME_ALLOWED, "video/mp4"
 const DATA_URL_MIME_RE = /^data:([^;]+);base64,/i;
 const MAX_ISSUED_TOKENS = 10_000;
 const MAX_HTTP_JSON_BODY_BYTES = 64 * 1024;
+/** App packages are raw binaries, not JSON, so they get their own ceiling. */
+// App packages ship their own interpreter, so they are far bigger than a JSON
+// request. 256 MB matches the media upload ceiling and still covers a bundled
+// Python plus a scientific stack.
+const MAX_APP_PACKAGE_BODY_BYTES = 256 * 1024 * 1024;
 const MAX_ARTIFACT_STAGING_BYTES = 100 * 1024 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const APP_BRIDGE_METHODS = new Set([
@@ -1504,6 +1512,67 @@ export class WebSocketChannel extends BaseChannel {
       return httpError(503, String(result?.error ?? "app host unavailable"));
     }
     return httpJsonResponse(result.result as Record<string, any>);
+  }
+
+  /**
+   * Installs a user app from a raw zip body.
+   *
+   * The archive is unpacked into the user app directory and the registry is
+   * rewritten before the app host re-reads it. The response carries the host's
+   * post-install list, so the sidebar never renders a pre-install snapshot next
+   * to a successful install toast.
+   */
+  async handleAppInstall(request: HttpRequestLike): Promise<HttpLikeResponse> {
+    if (!this.checkApiToken(request)) return httpError(401, "Unauthorized");
+    if ((request.method ?? "GET").toUpperCase() !== "POST") return httpError(405, "method not allowed");
+
+    const body = Buffer.isBuffer(request.body)
+      ? request.body
+      : Buffer.from(String(request.body ?? ""), "utf8");
+    if (!body.length) return httpError(400, "app package body is required");
+
+    const fileName = getHeader(request.headers, "x-cuby-app-filename").trim() || "app.zip";
+    if (!fileName.toLowerCase().endsWith(".zip")) return httpError(415, "app package must be a .zip file");
+
+    let installed;
+    try {
+      installed = await installAppPackage({
+        roots: resolveAppRoots(),
+        zip: body,
+        fileName,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const invalidPackage = error instanceof AppInstallError || error instanceof AppManifestError;
+      return httpError(invalidPackage ? 400 : 500, message);
+    }
+
+    const ack = createAppBridgeAck();
+    await this.bus.publishInbound(new InboundMessage({
+      channel: "system",
+      chatId: "runtime",
+      senderId: "app-host",
+      content: "apps",
+      metadata: {
+        [INBOUND_META_RUNTIME_CONTROL]: RUNTIME_CONTROL_APPS,
+        action: "reload",
+        [RUNTIME_CONTROL_ACK]: ack,
+      },
+    }));
+    const result = await Promise.race([
+      ack.promise,
+      new Promise<Record<string, any>>((resolve) => {
+        const timer = setTimeout(() => resolve({ ok: false, error: "应用启动超时" }), 30_000);
+        timer.unref?.();
+      }),
+    ]);
+    if (!result?.ok) {
+      return httpError(503, `应用已安装，但未能启动: ${String(result?.error ?? "app host unavailable")}`);
+    }
+    return httpJsonResponse({
+      installedId: installed.entry.id,
+      apps: Array.isArray(result.result?.apps) ? result.result.apps : [],
+    });
   }
 
   /**
@@ -2909,6 +2978,7 @@ export class WebSocketChannel extends BaseChannel {
     if (got === "/api/settings/mcp-presets") return this.handleSettingsMcpPresets(request);
     if (MCP_PRESET_ACTIONS_BY_PATH[got]) return this.handleSettingsMcpPresets(request, MCP_PRESET_ACTIONS_BY_PATH[got]);
     if (got === "/api/apps") return this.handleAppsList(request);
+    if (got === "/api/apps/install") return this.handleAppInstall(request);
     let match = got.match(/^\/api\/sessions\/([^/]+)\/messages$/);
     if (match) return this.handleSessionMessages(request, match[1]);
     match = got.match(/^\/api\/sessions\/([^/]+)\/environment$/);
@@ -2967,9 +3037,12 @@ export class WebSocketChannel extends BaseChannel {
       let request = requestFromIncoming(req);
       try {
         if (request.method !== "GET" && request.method !== "HEAD" && request.method !== "OPTIONS") {
-          const bodyLimit = normalizeHttpPath(request.path) === "/api/webui/media/upload"
+          const pathName = normalizeHttpPath(request.path);
+          const bodyLimit = pathName === "/api/webui/media/upload"
             ? MAX_WEBUI_UPLOAD_BODY_BYTES
-            : MAX_HTTP_JSON_BODY_BYTES;
+            : pathName === "/api/apps/install"
+              ? MAX_APP_PACKAGE_BODY_BYTES
+              : MAX_HTTP_JSON_BODY_BYTES;
           request = { ...request, body: await readIncomingBody(req, bodyLimit) };
         }
         const response = request.method === "OPTIONS"
@@ -5349,6 +5422,7 @@ function corsHeadersForRequest(config: WebSocketConfig, request: { headers?: htt
       "authorization",
       "content-type",
       "x-cuby-agent-auth",
+      "x-cuby-app-filename",
       MCP_VALUES_HEADER,
     ].join(", "),
     "access-control-max-age": "600",

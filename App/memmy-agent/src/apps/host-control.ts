@@ -52,6 +52,13 @@ export async function handleAppHostRuntimeControl(input: {
       reply({ ok: true, result: { identity: apps.getIdentity() } });
       return true;
     }
+    if (action === "reload") {
+      // Sent after a package install. The caller waits for this ack because the
+      // sidebar must not render the new app before its host has (re)started.
+      await apps.reload();
+      reply({ ok: true, result: { apps: apps.summaries() } });
+      return true;
+    }
     if (action === "open") {
       const appId = typeof metadata.appId === "string" ? metadata.appId.trim() : "";
       if (!appId) throw new Error("apps/open requires an app id");

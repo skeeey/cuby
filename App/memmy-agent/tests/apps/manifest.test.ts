@@ -86,4 +86,44 @@ describe("parseAppManifest", () => {
       server: { ...valid.server, env: { API_KEY: "sk-live-1234567890" } }
     })).toThrow(AppManifestError);
   });
+
+  it("accepts an install-time setup hook", () => {
+    const parsed = parseAppManifest({
+      ...valid,
+      setup: {
+        command: { "linux-x64": "runtime/linux-x64/bin/python3" },
+        args: ["-B", "setup.py", "--root", "${APP_ROOT}"],
+        cwd: "${APP_ROOT}",
+        env: { PIP_CACHE_DIR: "${APP_ROOT}/.cache" },
+        timeout: 600,
+      },
+    });
+    expect(parsed.setup?.args).toEqual(["-B", "setup.py", "--root", "${APP_ROOT}"]);
+    expect(parsed.setup?.timeout).toBe(600);
+  });
+
+  it("rejects setup placeholders that only exist after an identity is known", () => {
+    expect(() => parseAppManifest({
+      ...valid,
+      setup: { command: "python3", args: ["${APP_DATA}/config.json"] },
+    })).toThrow(/APP_DATA/);
+    expect(() => parseAppManifest({
+      ...valid,
+      setup: { command: "python3", args: ["${SESSION_WORKSPACE}/x"] },
+    })).toThrow(AppManifestError);
+  });
+
+  it("rejects plaintext secrets in setup.env", () => {
+    expect(() => parseAppManifest({
+      ...valid,
+      setup: { command: "python3", env: { TOKEN: "xoxb-123456789012" } },
+    })).toThrow(AppManifestError);
+  });
+
+  it("rejects a setup hook with unknown keys", () => {
+    expect(() => parseAppManifest({
+      ...valid,
+      setup: { command: "python3", runOnStart: true },
+    })).toThrow(AppManifestError);
+  });
 });

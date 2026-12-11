@@ -101,3 +101,16 @@ export const AppOpenResultSchema = z.object({
   bridge_chat_id: z.string(),
 }).strict();
 export type AppOpenResult = z.infer<typeof AppOpenResultSchema>;
+
+/**
+ * Result of `POST /api/apps/install`.
+ *
+ * Carries the refreshed list, not just the new id: an install re-reads the whole
+ * user registry and restarts the app host, so the sidebar can render the settled
+ * state without a second round trip.
+ */
+export const AppInstallResponseSchema = z.object({
+  installedId: z.string(),
+  apps: z.array(AppHostSummarySchema),
+}).strict();
+export type AppInstallResponse = z.infer<typeof AppInstallResponseSchema>;
