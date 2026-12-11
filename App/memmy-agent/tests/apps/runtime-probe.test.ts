@@ -186,6 +186,7 @@ describe("assertRuntimeUsable", () => {
   it("rejects a file without the execute bit on posix", async () => {
     if (process.platform === "win32") return;
     const appRoot = tempApp();
+    mkdirSync(path.join(appRoot, "runtime"), { recursive: true });
     const script = path.join(appRoot, "runtime", "python3");
     writeFileSync(script, "#!/bin/sh\n", { mode: 0o644 });
     const resolved = { command: script, source: "bundled" as const, platformKey: "test" };

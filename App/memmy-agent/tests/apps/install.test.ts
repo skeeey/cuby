@@ -177,12 +177,15 @@ describe("installAppPackage", () => {
     const zip = new JSZip();
     zip.file("app.json", JSON.stringify({
       ...MANIFEST,
-      runtime: { kind: "binary", bundled: true },
+      runtime: { kind: "binary", version: "1.0", bundled: true },
       server: { transport: "stdio", command: "runtime/app-server", args: [] },
     }, null, 2));
     zip.file("ui/index.html", "<html></html>");
     zip.file("runtime/app-server", "#!/bin/sh\n", { unixPermissions: 0o755 });
-    const buffer = await zip.generateAsync({ type: "nodebuffer" });
+    // Without `platform: "UNIX"` JSZip writes DOS attributes and the mode above
+    // is lost, so the assertion would fail for a packaging reason rather than a
+    // chmod one.
+    const buffer = await zip.generateAsync({ type: "nodebuffer", platform: "UNIX" });
 
     await installAppPackage({ roots: userRoots, zip: buffer, fileName: "demo.zip" });
 
