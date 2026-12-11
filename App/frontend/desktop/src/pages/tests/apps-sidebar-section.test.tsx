@@ -91,4 +91,53 @@ describe("AppsSidebarSection", () => {
     act(() => (container.querySelector('[data-apps-retry]') as HTMLButtonElement).click());
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
+
+  it("stays visible with a header add action and one quiet empty line when there are no apps yet", () => {
+    const onAddApp = vi.fn();
+    act(() => root.render(
+      <I18nProvider>
+        <AppsSidebarSection
+          apps={[]}
+          activeAppId={null}
+          onOpen={vi.fn()}
+          onRetry={vi.fn()}
+          onAddApp={onAddApp}
+        />
+      </I18nProvider>
+    ));
+
+    // Mirrors the project section: empty state is a single line, no upload CTA.
+    expect(container.textContent).toContain("暂无应用");
+    expect(container.textContent).not.toContain("zip");
+    expect(container.querySelector(".apps-sidebar-section")).not.toBeNull();
+    expect(container.querySelector(".app-frame-task-empty")).not.toBeNull();
+    expect(container.querySelector("[data-apps-add-empty]")).toBeNull();
+
+    act(() => (container.querySelector("[data-apps-add]") as HTMLButtonElement).click());
+    expect(onAddApp).toHaveBeenCalledTimes(1);
+  });
+
+  it("collapses the list from the section header like the project section", () => {
+    const onToggleCollapsed = vi.fn();
+    act(() => root.render(
+      <I18nProvider>
+        <AppsSidebarSection
+          apps={[app({ id: "demo", name: "Demo" })]}
+          activeAppId={null}
+          collapsed
+          onToggleCollapsed={onToggleCollapsed}
+          onOpen={vi.fn()}
+          onRetry={vi.fn()}
+        />
+      </I18nProvider>
+    ));
+
+    expect(container.querySelector(".app-frame-collapsible")?.className).toContain("is-collapsed");
+    expect(
+      container.querySelector(".app-frame-task-section-header__trigger")?.getAttribute("aria-expanded")
+    ).toBe("false");
+
+    act(() => (container.querySelector(".app-frame-task-section-header") as HTMLElement).click());
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
+  });
 });

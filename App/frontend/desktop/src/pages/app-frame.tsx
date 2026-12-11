@@ -41,6 +41,7 @@ import { openTaskInApp as runOpenTaskInApp, resolveTaskAppDisplayName, shouldOpe
 import { writeMemorySubPage } from "./memory-page.js";
 import { SearchPalette } from "../components/search-palette.js";
 import { AppsSidebarSection } from "./apps-sidebar-section.js";
+import { AppInstallModal } from "./app-install-modal.js";
 import { SidebarResizeHandle, useCodexResizableSidebar } from "./sidebar-resize.js";
 import {
   Archive,
@@ -312,6 +313,7 @@ export function AppFrame(props: AppFrameProps) {
   const taskBus = useTaskBus();
   const { setTasksArchived, setTasksAppIdentities, syncAgentTaskStatuses } = taskBus;
   const [searchPaletteOpen, setSearchPaletteOpen] = useState(false);
+  const [appInstallOpen, setAppInstallOpen] = useState(false);
   const [taskListMenuAnchor, setTaskListMenuAnchor] = useState<SidebarMenuAnchor | null>(null);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [taskContextMenu, setTaskContextMenu] = useState<TaskContextMenuState | null>(null);
@@ -376,6 +378,15 @@ export function AppFrame(props: AppFrameProps) {
       : { kind: "standalone" };
     void appsActions.openApp(connection, dispatch, { appId, target });
   }, [agentRuntimeBridge?.connection, dispatch, selectedSidebarProjectId]);
+
+  // Install uploads the chosen package and leaves the list in the host's
+  // post-install state; opening the app is a separate step so a package that
+  // installs but fails to start still surfaces its error in the sidebar.
+  const handleInstallApp = useCallback(async (file: File): Promise<string> => {
+    const client = clients?.memmyAgent;
+    if (!client) throw new Error(t("appFrame.apps.hostUnavailable"));
+    return appsActions.installApp(client, dispatch, file, file.name);
+  }, [clients?.memmyAgent, dispatch, t]);
 
   // The app list is a function of who is signed in, so the identity travels with
   // every load instead of being pushed once and remembered. Keyed on the account
@@ -836,6 +847,18 @@ export function AppFrame(props: AppFrameProps) {
       kind: "set-collapsed",
       groupKey: key,
       collapsed: !state.agent.sidebarState.collapsed_groups[key]
+    });
+  }
+
+  // "Open, don't toggle": a freshly installed app must not land inside a folded
+  // group, where the list looks exactly like it did before the upload.
+  function expandSidebarGroup(key: string) {
+    if (!state.agent.sidebarState.collapsed_groups[key]) return;
+    void enqueueSidebarIntent({
+      id: nextAgentSidebarMutationId(),
+      kind: "set-collapsed",
+      groupKey: key,
+      collapsed: false
     });
   }
 
@@ -1302,13 +1325,18 @@ export function AppFrame(props: AppFrameProps) {
         </nav>
         )}
 
+        {/* `apps.status === "idle"` means "not fetched yet", not "no apps": the
+            empty state must not flash before the first list arrives. */}
         {props.settingsNav ? null : (
           <AppsSidebarSection
             apps={state.apps.items}
             activeAppId={state.navigation.currentPath === "/apps" ? state.navigation.appPage?.appId ?? null : null}
-            loading={state.apps.status === "loading"}
+            loading={state.apps.status === "loading" || state.apps.status === "idle"}
             error={state.apps.status === "error" ? state.apps.error : null}
+            collapsed={Boolean(state.agent.sidebarState.collapsed_groups.apps)}
+            onToggleCollapsed={() => toggleSidebarGroup("apps")}
             onOpen={openApp}
+            onAddApp={() => setAppInstallOpen(true)}
             onRetry={() => {
               if (clients?.memmyAgent) void appsActions.loadApps(clients.memmyAgent, dispatch, appIdentity);
             }}
@@ -1768,6 +1796,15 @@ export function AppFrame(props: AppFrameProps) {
           giftTokens={state.bootstrap?.promotions?.improvementGiftRewardTokens ?? 0}
         />
       )}
+      <AppInstallModal
+        open={appInstallOpen}
+        onClose={() => setAppInstallOpen(false)}
+        onInstall={handleInstallApp}
+        onInstalled={(appId) => {
+          expandSidebarGroup("apps");
+          openApp(appId);
+        }}
+      />
       <SearchPalette
         open={searchPaletteOpen}
         tasks={state.agent.tasks}

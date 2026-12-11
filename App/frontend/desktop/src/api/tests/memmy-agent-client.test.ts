@@ -999,6 +999,38 @@ describe("memmy-agent client", () => {
     expect(JSON.parse(String(listCall?.init?.body))).toEqual({ identity });
   });
 
+  it("uploads an app package as raw bytes and returns the refreshed list", async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/webui/bootstrap")) return json(bootstrap);
+      calls.push({ url, init });
+      if (url.endsWith("/api/apps/install")) {
+        return json({ installedId: "uploaded", apps: [appSummary] });
+      }
+      throw new Error(`unexpected request ${url}`);
+    });
+    const client = createMemmyAgentClient({
+      baseUrl: "https://agent.local:28980",
+      clientId: "frontend-test",
+      fetchFn: fetchMock as typeof fetch
+    });
+
+    const file = new Blob([new Uint8Array([80, 75, 3, 4])], { type: "application/zip" });
+    const result = await client.installAppPackage(file, "我的应用.zip");
+
+    expect(result.installedId).toBe("uploaded");
+    expect(result.apps).toEqual([appSummary]);
+    const installCall = calls[0]!;
+    expect(installCall.init?.method).toBe("POST");
+    expect(installCall.init?.body).toBe(file);
+    const headers = installCall.init?.headers as Record<string, string>;
+    expect(headers["Content-Type"]).toBe("application/zip");
+    // Headers must stay ASCII; the Chinese filename is percent-encoded.
+    expect(headers["X-Cuby-App-Filename"]).toBe(encodeURIComponent("我的应用.zip"));
+    expect(headers.Authorization).toContain("Bearer ");
+  });
+
   it("openApp sends apps_open and resolves the returned view", async () => {
     const sockets: FakeSocket[] = [];
     const client = createMemmyAgentClient({

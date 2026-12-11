@@ -759,6 +759,19 @@ export const appsActions = {
     }
   },
 
+  async installApp(
+    client: Pick<MemmyAgentClient, "installAppPackage">,
+    dispatch: (action: AppAction) => void,
+    file: Blob,
+    fileName: string
+  ): Promise<string> {
+    // Rethrows on purpose: the install modal owns the error message, and a
+    // failed install must not replace a working list with an error state.
+    const result = await client.installAppPackage(file, fileName);
+    dispatch(appActions.loadAppsSucceeded(result.apps));
+    return result.installedId;
+  },
+
   async openApp(
     connection: Pick<MemmyAgentWebSocketConnection, "openApp">,
     dispatch: (action: AppAction) => void,

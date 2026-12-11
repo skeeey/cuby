@@ -8,9 +8,11 @@
 import { z } from "zod";
 import {
   AppHostListResponseSchema,
+  AppInstallResponseSchema,
   AppOpenResultSchema,
   type AppHostSummary,
   type AppIdentityPayload,
+  type AppInstallResponse,
   type AppOpenResult
 } from "@memmy/local-api-contracts";
 import {
@@ -855,6 +857,7 @@ export interface MemmyAgentClient {
   getSettings(): Promise<MemmyAgentSettings>;
   listMcpPresets(): Promise<McpPresetsPayload>;
   listApps(identity?: AppIdentityPayload): Promise<AppHostSummary[]>;
+  installAppPackage(file: Blob, fileName: string): Promise<AppInstallResponse>;
   enableMcpPreset(name: string, values?: Record<string, string>): Promise<McpPresetsPayload>;
   removeMcpServer(name: string): Promise<McpPresetsPayload>;
   testMcpServer(name: string): Promise<McpPresetsPayload>;
@@ -1238,6 +1241,26 @@ class HttpMemmyAgentClient implements MemmyAgentClient {
       })
       : await this.request("/api/apps", AppHostListResponseSchema);
     return result.apps;
+  }
+
+  async installAppPackage(file: Blob, fileName: string): Promise<AppInstallResponse> {
+    // Raw zip body, not JSON: the package can be megabytes and base64 would only
+    // inflate it. The filename header is advisory; the agent trusts the bytes.
+    const boot = await this.bootstrap();
+    const response = await this.fetchFn(new URL("/api/apps/install", this.baseUrl), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/zip",
+        "X-Cuby-App-Filename": asciiHeaderValue(fileName),
+        Authorization: `Bearer ${boot.token}`
+      },
+      body: file
+    });
+    if (!response.ok) {
+      const parsed = await parseRequestError(response);
+      throw new MemmyAgentRequestError(parsed.message, response.status, parsed.code, parsed.data);
+    }
+    return AppInstallResponseSchema.parse(await response.json());
   }
 
   async enableMcpPreset(name: string, values: Record<string, string> = {}): Promise<McpPresetsPayload> {
@@ -3357,6 +3380,11 @@ function uploadFilenameBase(name: string, fallback: string): string {
 
 function blobWithUploadMime(blob: Blob, mime: UploadedAgentMedia["mime"]): Blob {
   return blob.type === mime ? blob : new Blob([blob], { type: mime });
+}
+
+/** HTTP header values must be ASCII, and app filenames are user text. */
+function asciiHeaderValue(value: string): string {
+  return encodeURIComponent(value);
 }
 
 async function errorMessage(response: Response): Promise<string> {
