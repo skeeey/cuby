@@ -198,7 +198,8 @@ The directory name must match `app.json.id`; the build rejects a mismatch.
 | `capabilities.openLinks` | no | allow `ui/open-link` |
 | `capabilities.workspace` | no | `none` / `read` / `write`; requires `scope: "session"` |
 | `capabilities.modelConfig` | no | declares model protocols; not injected in v1 |
-| `runtime` | no | runtime kind/version/platform paths; used by future packaging |
+| `runtime` | no | runtime kind/version/platform paths; `bundled: true` ships the interpreter in the package |
+| `setup` | no | one-time install command (dependencies, caches); runs on add/upgrade only — see "Install-time setup" |
 | `build` | no | `ui.command` / `ui.output` and `include` / `exclude` |
 | `licenses` | no | third-party notices; used by future packaging |
 | `integrity` | no | hash algorithm; build writes `registry.json` hashes |
@@ -243,10 +244,45 @@ Allowed in `server.command` / `args` / `cwd` / `env`:
 | `${SESSION_WORKSPACE}` | current chat workspace (session scope only) |
 | `${CUBY_USER_DATA}` | Cuby user-data root |
 
+`setup.command` / `args` / `cwd` / `env` may only use `${APP_ROOT}` and
+`${CUBY_USER_DATA}` — installation happens before anyone signs in, so
+`${APP_DATA}` / `${SESSION_WORKSPACE}` do not exist yet.
+
 Unknown placeholders are rejected. `${SESSION_WORKSPACE}` requires
 `server.scope: "session"` and `capabilities.workspace != "none"`. Plaintext
 secrets in `server.env` are rejected; declare them in `credentials` and Cuby
 injects the values from the host environment/settings.
+
+### Install-time setup
+
+Unzipping can lay down files but cannot install dependencies. `setup` runs
+**once**, when the user adds or upgrades the app — it is not a start hook:
+
+```json
+"runtime": { "kind": "python", "version": "3.12", "bundled": true },
+"setup": {
+  "command": "runtime/win32-x64/python.exe",
+  "args": ["-B", "-m", "pip", "install", "-r", "requirements.txt", "--no-index", "--find-links", "wheels"],
+  "cwd": "${APP_ROOT}",
+  "env": { "PIP_CACHE_DIR": "${APP_ROOT}/.pip-cache" },
+  "timeout": 600
+}
+```
+
+- Runs **after** the package is swapped into place, so absolute paths written by
+  a venv or `pip --target` stay valid.
+- On failure the new directory is removed, the previous version is restored, the
+  registry is left untouched, and the install endpoint answers 400 with the
+  stderr tail; full output goes to `$CUBY_USER_APPS_DIR/.setup-logs/<id>.log`.
+- It re-runs on every install/upgrade, so it **must be idempotent** and cannot
+  assume an empty directory.
+- Timeout defaults to 300s, is configurable, and caps at 1800s. On expiry the
+  whole process tree is killed.
+- Command resolution matches `server.command`: anything with a path separator
+  resolves inside `${APP_ROOT}`, a bare name is looked up on `PATH`.
+- The host environment is inherited (pip/npm need proxy, certificates, `HOME`),
+  then overlaid with `setup.env`, plus `APP_ROOT`.
+- Do not expect credentials in `setup`: it runs before sign-in.
 
 ## Server contract
 
@@ -555,6 +591,32 @@ The build:
 - skips apps that cannot run on the current platform; set
   `CUBY_APPS_STRICT=1` to fail instead.
 
+### Shipping a zip package
+
+Users can also install a zip straight from the sidebar `+` button, without
+touching `cuby.apps.json`. The full packing, trimming, self-check, and
+troubleshooting flow lives in [Packaging and shipping](./app-packaging-guide.md);
+the list below is just what the installer accepts. When packing:
+
+- Put `app.json` at the archive root, or inside a single top-level folder (what
+  `zip -r app.zip my-app/` produces). Both shapes are accepted.
+- Limits: 256 MB zip, 1 GB unpacked, 20,000 files. A package bundling embedded
+  Python with pandas/scipy lands around 10k–15k files and 600 MB, which fits.
+- Unix modes are preserved. A shipped `bin/python3` needs its executable bit —
+  `chmod +x` before zipping, or use `zip -y` — otherwise it fails with `EACCES`
+  on macOS/Linux (Windows ignores the bits, so a local test will not catch it).
+- Relative symlinks inside the package are allowed, e.g.
+  `libpython3.12.so.1 -> libpython3.12.so.1.0.0`. Each one is resolved at install
+  time: absolute targets, `../` escapes, and chains like `a -> b -> /etc` are
+  rejected. On Windows a directory link degrades to a junction (no developer mode
+  needed), while a file link needs developer mode or admin rights and fails
+  loudly rather than silently becoming a directory.
+- Junk entries such as `.DS_Store` and `__MACOSX/` are ignored.
+- When `runtime.version` is declared, install actually runs the interpreter
+  (`--version`) and compares: a mismatch, or an interpreter that cannot answer,
+  is a 400 instead of a red dot afterwards. Probing applies to `kind: "python"`
+  and `"node"`; `"binary"` is treated as opaque and skipped.
+
 ## Security rules
 
 - The app server is trusted build-time code in v1. Do not install third-party
@@ -584,9 +646,14 @@ The build:
 | `ui/open-link` / download rejected | declare `capabilities.openLinks` / `capabilities.downloads` |
 | Oversized result not visible | check `${APP_DATA}/views/<viewId>/result.json`; the host restores it via `view/result` |
 | Session state split across chats | use `scope: "session"`; do not share state in a `global` server |
+| App state is `failed` with only "exited right after start" | read `<userData>/logs/apps/<id>.log`; the status shows the last 4 KB of the app's own stderr |
+| Install refused with a version mismatch | the interpreter disagrees with `runtime.version`; check `python -V` / `node -v`, or fix the manifest |
 
-App startup failures are currently reported in agent logs, not in a status
-panel; a visible status surface is planned with entry points.
+A startup failure is reported twice: the app status carries the tail of the
+app's own stderr plus the log path, and the agent log gets
+`[apps] <id> failed to start`. Logs live in `<userData>/logs/apps/<id>.log`
+(default `~/.cuby/logs/apps/`), rotate to `.log.1` past 2 MB, and keep one
+generation.
 
 ## Versioning and compatibility
 
