@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { appLogPath } from "../../src/apps/app-logs.js";
 import { AppManager } from "../../src/apps/manager.js";
 import type { AppRegistryEntry } from "../../src/apps/registry.js";
 
@@ -41,6 +42,55 @@ describe("AppManager", () => {
     await manager.initialize();
     expect(manager.getStatus("demo")?.state).toBe("ready");
     expect(tools.map((tool) => tool.name)).toEqual(["mcp_demo_hello"]);
+  });
+
+  it("reports a missing bundled runtime instead of a protocol error", async () => {
+    const connect = vi.fn(async () => ({ name: "py", session: {}, tools: [], resources: [], prompts: [], close: vi.fn() }));
+    const manager = new AppManager({
+      entries: [entry("py", {
+        runtime: { kind: "python", version: "3.12", bundled: true },
+        server: { scope: "global", transport: "stdio", command: "runtime/python.exe", args: [] }
+      })],
+      roots: { bundled: null, user: "/tmp/user", data: mkdtempSync(path.join(tmpdir(), "cuby-data-")), dev: [] },
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect
+    });
+    await manager.initialize();
+
+    const status = manager.getStatus("py");
+    expect(status?.state).toBe("failed");
+    expect(status?.error).toContain("缺少");
+    expect(status?.error).toContain(`${process.platform}-${process.arch}`);
+    // The probe runs before any spawn, so a missing runtime never reaches connect.
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("shows the app's own stderr instead of only the protocol error", async () => {
+    const data = mkdtempSync(path.join(tmpdir(), "cuby-data-"));
+    const roots = { bundled: null, user: "/tmp/user", data, dev: [] };
+    // What the child wrote to stderr before dying; the MCP client only sees
+    // `-32000 Connection closed`, so this file is the only real explanation.
+    const logFile = appLogPath(roots, "crashy");
+    mkdirSync(path.dirname(logFile), { recursive: true });
+    writeFileSync(logFile, "Traceback (most recent call last):\nModuleNotFoundError: yaml\n");
+
+    const manager = new AppManager({
+      entries: [entry("crashy")],
+      roots,
+      registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
+      connect: vi.fn(async () => {
+        throw new Error("MCP error -32000: Connection closed");
+      })
+    });
+    await manager.initialize();
+
+    const status = manager.getStatus("crashy");
+    expect(status?.state).toBe("failed");
+    expect(status?.error).toContain("启动后立即退出");
+    expect(status?.error).toContain("ModuleNotFoundError: yaml");
+    expect(status?.error).toContain(logFile);
   });
 
   it("does not block other apps when one fails", async () => {

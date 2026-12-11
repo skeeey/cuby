@@ -16,8 +16,14 @@ import {
   sameAppIdentity,
   type AppIdentity,
 } from "./identity.js";
-import type { AppRegistryEntry } from "./registry.js";
+import { loadAppRegistry, type AppRegistryEntry } from "./registry.js";
 import type { AppRoots } from "./roots.js";
+import {
+  assertRuntimeUsable,
+  describeAppStartFailure,
+  resolveServerCommand,
+} from "./runtime-probe.js";
+import { appLogPath, readAppLogTail } from "./app-logs.js";
 import { AppViewStore, readUiResourceUri, type AppViewEvent } from "./view.js";
 
 export type AppState =
@@ -98,6 +104,16 @@ export class AppManager {
   private readonly logger: Pick<Console, "info" | "warn" | "error">;
   private readonly now: () => number;
   private readonly apps = new Map<string, AppRuntime>();
+  /**
+   * Runtime probes keyed by app build.
+   *
+   * Cleared with the runtimes: an app directory is a different directory after
+   * an upgrade, so a probe result is only valid for the build that produced it.
+   */
+  private readonly probations = new Map<
+    string,
+    Promise<{ command: string; version: string | null }>
+  >();
   /** Apps this identity may not see: known by id so `open` can say why. */
   private readonly hidden = new Set<string>();
   private identity: AppIdentity;
@@ -147,6 +163,29 @@ export class AppManager {
     if (!this.initialized) return;
     await this.runLifecycle(async () => {
       await this.teardownAll();
+      await this.startAll();
+    });
+  }
+
+  /**
+   * Re-reads the registry and restarts the host.
+   *
+   * Used after a package is installed on disk: the new app has to appear in the
+   * sidebar with a live server, and an upgrade must not keep the previous
+   * build's process (its `APP_ROOT` points at a directory that was swapped).
+   */
+  async reload(): Promise<void> {
+    const { entries, errors } = loadAppRegistry(this.roots);
+    for (const error of errors) this.logger.warn(`[apps] ${error.path}: ${error.message}`);
+    if (!this.initialized) {
+      this.entries.length = 0;
+      this.entries.push(...entries);
+      return;
+    }
+    await this.runLifecycle(async () => {
+      await this.teardownAll();
+      this.entries.length = 0;
+      this.entries.push(...entries);
       await this.startAll();
     });
   }
@@ -292,13 +331,13 @@ export class AppManager {
     if (runtime.failures >= 3 || this.now() < runtime.nextRetryAt) return;
 
     runtime.status.state = "starting";
+    let command: string | undefined;
     try {
       const appDataDir = this.appDataDir(runtime.entry);
       await mkdir(appDataDir, { recursive: true });
-      const connection = await this.connect(
-        appId,
-        this.buildServerConfig(runtime.entry, appDataDir, null),
-      );
+      const config = await this.prepareServerConfig(runtime.entry, appDataDir, null);
+      command = config.command;
+      const connection = await this.connect(appId, config);
       runtime.global = connection;
       this.registerConnectionTools(runtime, connection);
       runtime.status.state = "ready";
@@ -306,12 +345,13 @@ export class AppManager {
       runtime.failures = 0;
       runtime.nextRetryAt = 0;
     } catch (error) {
+      const message = await this.failureMessage(runtime.entry, error, command);
       runtime.failures += 1;
       runtime.nextRetryAt = this.now() + Math.min(60_000, 1000 * 2 ** runtime.failures);
       runtime.status.state = "failed";
-      runtime.status.error = errorMessage(error);
+      runtime.status.error = message;
       this.unregisterRuntimeTools(runtime);
-      throw error;
+      throw new Error(message);
     }
   }
 
@@ -364,13 +404,13 @@ export class AppManager {
     if (inFlight) return inFlight;
 
     const start = (async () => {
+      let command: string | undefined;
       try {
         const appDataDir = this.appDataDir(runtime.entry);
         await mkdir(appDataDir, { recursive: true });
-        const connection = await this.connect(
-          appId,
-          this.buildServerConfig(runtime.entry, appDataDir, workspace),
-        );
+        const config = await this.prepareServerConfig(runtime.entry, appDataDir, workspace);
+        command = config.command;
+        const connection = await this.connect(appId, config);
         const raced = runtime.sessions.get(key);
         if (raced) {
           await closeConnection(connection);
@@ -389,8 +429,10 @@ export class AppManager {
         runtime.nextRetryAt = 0;
         return connection;
       } catch (error) {
+        const message = await this.failureMessage(runtime.entry, error, command);
         this.recordSessionFailure(runtime, key, error);
-        throw error;
+        runtime.status.error = message;
+        throw new Error(message);
       }
     })();
     runtime.sessionStarts.set(key, start);
@@ -505,6 +547,7 @@ export class AppManager {
     }
     this.apps.clear();
     this.hidden.clear();
+    this.probations.clear();
   }
 
   /** Starts every app this identity may see; the rest are only remembered by id. */
@@ -554,6 +597,25 @@ export class AppManager {
       return path.join(this.roots.data, entry.id);
     }
     return path.join(this.roots.data, organizationDataSegment(this.identity), entry.id);
+  }
+
+  /**
+   * Builds the message stored in `status.error` and shown in the app pane.
+   *
+   * The MCP client reports every crash as `Connection closed`, while the reason —
+   * a Python traceback, a missing shared library — is on the child's stderr, which
+   * we mirror to a file. Without the tail the UI has nothing actionable to show.
+   */
+  private async failureMessage(
+    entry: AppRegistryEntry,
+    error: unknown,
+    command?: string,
+  ): Promise<string> {
+    const message = describeAppStartFailure(error, command);
+    const logPath = appLogPath(this.roots, entry.id);
+    const tail = await readAppLogTail(logPath);
+    if (!tail) return message;
+    return `${message}\n\n最近的错误输出：\n${tail}\n\n完整日志：${logPath}`;
   }
 
   private recordSessionFailure(runtime: AppRuntime, key: string, error: unknown): void {
@@ -615,19 +677,19 @@ export class AppManager {
     }
 
     status.state = "starting";
+    let command: string | undefined;
     try {
       const appDataDir = this.appDataDir(entry);
       await mkdir(appDataDir, { recursive: true });
-      const connection = await this.connect(
-        entry.id,
-        this.buildServerConfig(entry, appDataDir, null),
-      );
+      const config = await this.prepareServerConfig(entry, appDataDir, null);
+      command = config.command;
+      const connection = await this.connect(entry.id, config);
       runtime.global = connection;
       this.registerConnectionTools(runtime, connection);
       status.state = "ready";
     } catch (error) {
       status.state = "failed";
-      status.error = errorMessage(error);
+      status.error = await this.failureMessage(entry, error, command);
       this.logger.warn(`[apps] ${entry.id} failed to start: ${status.error}`);
     }
   }
@@ -680,11 +742,19 @@ export class AppManager {
     runtime.status.toolNames = [];
   }
 
-  private buildServerConfig(
+  /**
+   * Expands the manifest into a spawn config, proving the interpreter exists first.
+   *
+   * The probe is what turns `MCP error -32000: Connection closed` into "missing
+   * runtime" or "needs Python 3.12". It runs before every spawn but is memoized
+   * per app build: a session-scoped app would otherwise run `--version` again on
+   * each new session.
+   */
+  private async prepareServerConfig(
     entry: AppRegistryEntry,
     appDataDir: string,
     sessionWorkspace: string | null,
-  ): Record<string, any> {
+  ): Promise<Record<string, any>> {
     const placeholders: Record<string, string> = {
       APP_ROOT: entry.path,
       APP_DATA: appDataDir,
@@ -697,13 +767,8 @@ export class AppManager {
     const expand = (value: string): string =>
       value.replace(/\$\{([A-Z_]+)\}/g, (_match, name: string) => placeholders[name] ?? "");
 
-    const command = entry.manifest.server.command;
-    const expandedCommand = typeof command === "string"
-      ? expand(command)
-      : command[`${process.platform}-${process.arch}`];
-    if (!expandedCommand) {
-      throw new Error(`No server command for ${process.platform}-${process.arch}`);
-    }
+    const resolved = resolveServerCommand({ manifest: entry.manifest, appRoot: entry.path });
+    const usable = await this.probeRuntime(entry, resolved);
 
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(entry.manifest.server.env ?? {})) {
@@ -716,11 +781,34 @@ export class AppManager {
 
     return {
       transport: entry.manifest.server.transport,
-      command: expandedCommand,
+      command: usable.command,
+      // Read by `connectMcpServer`: it pipes the child's stderr into this file.
+      appLogFile: appLogPath(this.roots, entry.id),
       args: (entry.manifest.server.args ?? []).map(expand),
       ...(entry.manifest.server.cwd ? { cwd: expand(entry.manifest.server.cwd) } : {}),
       env,
     };
+  }
+
+  private probeRuntime(
+    entry: AppRegistryEntry,
+    resolved: ReturnType<typeof resolveServerCommand>,
+  ): Promise<{ command: string; version: string | null }> {
+    // The key includes the version: an upgrade replaces the directory, and a
+    // cached "usable" result for the old build would let the new one spawn blind.
+    const key = `${entry.id}@${entry.version}@${resolved.command}`;
+    const cached = this.probations.get(key);
+    if (cached) return cached;
+    const task = assertRuntimeUsable({
+      manifest: entry.manifest,
+      resolved,
+      appRoot: entry.path,
+    });
+    this.probations.set(key, task);
+    // A failed probe must not be remembered: the user may install the missing
+    // runtime and retry without restarting the host.
+    task.catch(() => this.probations.delete(key));
+    return task;
   }
 
   private touchSession(runtime: AppRuntime, key: string): void {

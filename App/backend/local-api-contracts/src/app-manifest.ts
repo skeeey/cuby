@@ -83,6 +83,24 @@ const CapabilitiesSchema = z.object({
   modelConfig: ModelConfigSchema.optional(),
 }).strict();
 
+/**
+ * One-time command run at install time, before the app is first started.
+ *
+ * This is how a package finishes what a plain unzip cannot: `pip install` into a
+ * bundled interpreter, `npm ci`, generating a cache, writing a default config.
+ * It is deliberately *not* a start hook — a setup that runs on every boot makes
+ * the first launch of a working app look like a failure the second time, and
+ * costs seconds on every restart.
+ */
+const SetupSchema = z.object({
+  command: PlatformCommandSchema,
+  args: z.array(z.string()).optional(),
+  cwd: z.string().optional(),
+  env: z.record(z.string(), z.string()).optional(),
+  /** Seconds. Defaults to 300; long enough for a dependency install. */
+  timeout: z.number().positive().max(1800).optional(),
+}).strict();
+
 const RuntimeSchema = z.object({
   kind: z.string().min(1),
   version: z.string().min(1),
@@ -139,6 +157,7 @@ export const AppManifestSchema = z.object({
    */
   access: AppAccessSchema.optional(),
   server: ServerSchema,
+  setup: SetupSchema.optional(),
   credentials: z.array(CredentialSchema).optional(),
   ui: UiSchema.optional(),
   /**
@@ -200,11 +219,22 @@ export class AppManifestError extends Error {
   }
 }
 
-function assertPlaceholders(value: unknown, path: string, manifest: AppManifest): void {
+function assertPlaceholders(
+  value: unknown,
+  path: string,
+  where: "server" | "setup",
+  manifest: AppManifest,
+): void {
   for (const match of JSON.stringify(value).matchAll(/\$\{([A-Z_]+)\}/g)) {
     const name = match[1]!;
     if (!ALLOWED_PLACEHOLDERS.has(name)) {
       throw new AppManifestError(`Unknown placeholder \${${name}} at ${path}`);
+    }
+    if (where === "setup" && (name === "SESSION_WORKSPACE" || name === "APP_DATA")) {
+      throw new AppManifestError(
+        `\${${name}} is not available at ${path}: setup runs before any identity is known, `
+        + "so per-app and per-session data directories do not exist yet",
+      );
     }
     if (
       name === "SESSION_WORKSPACE"
@@ -221,11 +251,13 @@ const PLAINTEXT_SECRET_RE = /^(sk-|xoxb-|Bearer\s)/i;
 const LONG_TOKEN_RE = /^[A-Za-z0-9+/=_-]{40,}$/;
 
 function assertNoPlaintextSecrets(manifest: AppManifest): void {
-  for (const [key, value] of Object.entries(manifest.server.env ?? {})) {
-    if (PLAINTEXT_SECRET_RE.test(value) || LONG_TOKEN_RE.test(value)) {
-      throw new AppManifestError(
-        `server.env.${key} looks like a plaintext secret; declare it in credentials instead`,
-      );
+  for (const key of ["server", "setup"] as const) {
+    for (const [name, value] of Object.entries(manifest[key]?.env ?? {})) {
+      if (PLAINTEXT_SECRET_RE.test(value) || LONG_TOKEN_RE.test(value)) {
+        throw new AppManifestError(
+          `${key}.env.${name} looks like a plaintext secret; declare it in credentials instead`,
+        );
+      }
     }
   }
 }
@@ -239,7 +271,8 @@ export function parseAppManifest(value: unknown): AppManifest {
     throw new AppManifestError(`Invalid app manifest: ${detail}`);
   }
   const manifest = parsed.data;
-  assertPlaceholders(manifest.server, "server", manifest);
+  assertPlaceholders(manifest.server, "server", "server", manifest);
+  if (manifest.setup) assertPlaceholders(manifest.setup, "setup", "setup", manifest);
   assertNoPlaintextSecrets(manifest);
   return manifest;
 }

@@ -53,6 +53,36 @@ it("applies an identity pushed by the desktop", async () => {
   expect(ack).toHaveBeenCalledWith({ ok: true, result: { identity } });
 });
 
+it("reloads the registry after an install and answers with the new list", async () => {
+  const ack = vi.fn();
+  const reload = vi.fn(async () => undefined);
+  const summaries = vi.fn(() => [{ id: "uploaded" }]);
+  const msg = new InboundMessage({
+    channel: "system", chatId: "runtime", content: "apps",
+    metadata: { runtimeControl: "apps", action: "reload", ack },
+  });
+
+  await handleAppHostRuntimeControl({ apps: { reload, summaries } as any, msg });
+
+  expect(reload).toHaveBeenCalledTimes(1);
+  expect(ack).toHaveBeenCalledWith({ ok: true, result: { apps: [{ id: "uploaded" }] } });
+});
+
+it("reports a reload failure instead of a stale app list", async () => {
+  const ack = vi.fn();
+  const msg = new InboundMessage({
+    channel: "system", chatId: "runtime", content: "apps",
+    metadata: { runtimeControl: "apps", action: "reload", ack },
+  });
+
+  await handleAppHostRuntimeControl({
+    apps: { reload: vi.fn(async () => { throw new Error("boom"); }), summaries: vi.fn() } as any,
+    msg,
+  });
+
+  expect(ack).toHaveBeenCalledWith({ ok: false, error: "boom" });
+});
+
 it("ignores other runtime controls", async () => {
   const ack = vi.fn();
   const msg = new InboundMessage({

@@ -322,6 +322,7 @@ apps/financebuddy/
 | `capabilities.workspace` | 否 | `none` / `read` / `write`；是否暴露 session workspace；`server.scope` 必须为 `session` |
 | `capabilities.modelConfig` | 否 | 声明需要的模型协议；host 注入 `CUBY_MODEL_CONFIG`，复用 Cuby 已配置的模型 |
 | `runtime` | 否 | 运行时类型、版本、平台路径；build 时校验 |
+| `setup` | 否 | 安装期一次性初始化命令（如 `pip install`）；只在安装/升级时执行，见 6.6 |
 | `build` | 否 | UI 构建命令、staging include/exclude |
 | `licenses[]` | 否 | 第三方许可与 notices；build 复制并检查 |
 | `integrity` | 否 | 哈希算法；build 生成 |
@@ -343,6 +344,7 @@ apps/financebuddy/
 
 - 未声明的占位符 → manifest 校验失败。
 - `${SESSION_WORKSPACE}` 在 `server.scope != "session"` 或 capability 为 `none` 时 → 校验失败。
+- `setup` 里只允许 `${APP_ROOT}` 和 `${CUBY_USER_DATA}`：安装发生在任何身份登录之前，`${APP_DATA}` / `${SESSION_WORKSPACE}` 指向的目录还不存在。
 - 不允许在 `ui` 或 `version` 等字段中展开。
 - 环境变量只注入 manifest 声明的 key + 最小基础变量（`PATH`、`HOME`/`USERPROFILE`、locale、temp），不继承 Cuby 的全部环境。
 
@@ -367,6 +369,29 @@ apps/financebuddy/
 - manifest 中出现明文密钥 → build 校验失败。
 
 `capabilities.modelConfig` 是内置能力：app 声明需要的协议（例如 `openai-responses`），host 把用户当前配置的模型以 `CUBY_MODEL_CONFIG` 注入（JSON 文件路径或 JSON 字符串，由 host 决定）。app 不应自己保存模型 API key。若用户未配置模型，app 状态为 `missing_credentials`，并提示“在 Cuby 设置中配置模型”。
+
+### 6.6 `setup`：安装期初始化
+
+解包只能铺文件，装不了依赖。`setup` 是补这一步的唯一钩子：在**用户安装/升级时执行一次**，不是启动钩子。
+
+```json
+"runtime": { "kind": "python", "version": "3.12", "bundled": true },
+"setup": {
+  "command": { "win32-x64": "runtime/win32-x64/python.exe", "darwin-arm64": "runtime/darwin-arm64/bin/python3" },
+  "args": ["-B", "-m", "pip", "install", "-r", "requirements.txt", "--no-index", "--find-links", "wheels"],
+  "cwd": "${APP_ROOT}",
+  "env": { "PIP_CACHE_DIR": "${APP_ROOT}/.pip-cache" },
+  "timeout": 600
+}
+```
+
+- **时机**：解包并换入目标目录之后、写入 registry 之前执行。放在最终目录里跑，是因为 venv 会把自身绝对路径写进 `pyvenv.cfg` 和 shebang，`pip --target` 也会记下 prefix；在临时目录里装完再改名，装出来的东西启动时才炸。
+- **失败**：新目录被删除、旧版本目录被还原回原位、registry 不更新，接口返回 400 并带上 stderr 尾部；同时把完整输出写到 `$CUBY_USER_APPS_DIR/.setup-logs/<id>.log`。
+- **必须幂等**：每次安装/升级都会重跑，`setup` 不能假设目录是空的。
+- **超时**：默认 300s，manifest 可配，上限 1800s；超时按进程树 kill（Windows 用 `taskkill /T`，POSIX 杀进程组）。
+- **命令解析**：与 `server.command` 同一套规则 —— 含路径分隔符的一律解析到 `${APP_ROOT}` 内，裸命令查 `PATH`；`runtime.bundled: true` 时不允许裸命令。
+- **环境**：继承 Cuby 进程环境（`pip`/`npm` 需要代理、证书、`HOME`），再用 `setup.env` 覆盖；额外注入 `APP_ROOT`。
+- **不生效字段**：`setup` 在安装期执行，此时还没有登录身份，所以不能用 `${APP_DATA}` / `${SESSION_WORKSPACE}`；需要持久配置的应用应在首次启动时自己创建。
 
 ## 7. 开发者契约
 

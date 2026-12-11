@@ -1023,7 +1023,12 @@ describe("AppFrame", () => {
     expect(appFrameSource).toContain('className="app-frame-task-row__main"');
     expect(appFrameSource).toContain("app-frame-task-title");
     expect(appFrameSource).toContain("app-frame-task-preview");
-    expect(appFrameSource).not.toContain("onToggleCollapsed");
+    // The apps section reuses the sidebar's collapsible group state instead of
+    // inventing its own drawer: same key space, same animation.
+    expect(appFrameSource).toContain('onToggleCollapsed={() => toggleSidebarGroup("apps")}');
+    // A successful upload unfolds the group first, so the new entry is not
+    // hidden inside the section the user collapsed earlier.
+    expect(appFrameSource).toContain('expandSidebarGroup("apps")');
     expect(appFrameSource).not.toContain("opacity-0 transition-opacity group-hover:opacity-100");
     expect(appFrameSource).toContain("hideWhenEmpty");
     expect(stylesSource).toContain(".app-frame-task-section-header");

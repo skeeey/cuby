@@ -9807,6 +9807,236 @@ body.cuby-window-chrome .cuby-notification-stack {
   letter-spacing: 0;
 }
 
+/* Apps section: same rail geometry as the project section (collapsible header,
+   hover-only "+", one quiet empty line). */
+.apps-sidebar-section {
+  /* Keep in sync with .app-frame-task-scroll: gutter 12 + pad-x 8 = icon inset 20. */
+  --sidebar-rail-gutter: 12px;
+  --sidebar-rail-pad-x: 8px;
+  --sidebar-rail-pad-y: 8px;
+  --sidebar-rail-icon: var(--codex-icon-xs);
+  --sidebar-rail-gap: 8px;
+  --sidebar-rail-action: 4px;
+  --sidebar-title-inset: calc(
+    var(--sidebar-rail-pad-x) + var(--sidebar-rail-icon) + var(--sidebar-rail-gap)
+  );
+  margin: var(--space-3) var(--sidebar-rail-gutter) 0;
+}
+
+.apps-sidebar-body {
+  padding: 0;
+}
+
+/* Nav-parity type: same size, weight, and tone as "Tools" / "Memory". */
+.apps-sidebar-title {
+  gap: var(--sidebar-rail-gap);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  letter-spacing: 0;
+  color: color-mix(in srgb, var(--color-text-ink) 75%, transparent);
+}
+
+.apps-sidebar-title-icon {
+  display: inline-flex;
+  width: var(--sidebar-rail-icon);
+  height: var(--sidebar-rail-icon);
+  align-items: center;
+  justify-content: center;
+  color: color-mix(in srgb, var(--color-text-ink) 55%, transparent);
+}
+
+.apps-sidebar-row {
+  display: flex;
+  width: 100%;
+  min-height: 30px;
+  align-items: center;
+  gap: var(--sidebar-rail-gap);
+  padding: var(--space-1) var(--sidebar-rail-pad-x);
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  letter-spacing: 0;
+  color: color-mix(in srgb, var(--color-text-ink) 75%, transparent);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.apps-sidebar-row:hover,
+.apps-sidebar-row:focus-visible {
+  background: color-mix(in srgb, var(--color-canvas-oat) 60%, transparent);
+  color: color-mix(in srgb, var(--color-text-ink) 85%, transparent);
+}
+
+.apps-sidebar-row--active,
+.apps-sidebar-row--active:hover,
+.apps-sidebar-row--active:focus-visible {
+  background: var(--color-nav-active-bg);
+  color: var(--color-action-sky-hover);
+}
+
+.apps-sidebar-row:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.apps-sidebar-row svg,
+.apps-sidebar-title-icon svg {
+  width: var(--sidebar-rail-icon);
+  height: var(--sidebar-rail-icon);
+}
+
+.apps-sidebar-skeleton-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0;
+}
+
+.apps-sidebar-skeleton {
+  height: 28px;
+  margin: 0 var(--sidebar-rail-pad-x);
+  border-radius: 8px;
+  background: var(--color-canvas-oat);
+}
+
+.apps-sidebar-error {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--space-1) var(--sidebar-rail-pad-x);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.apps-sidebar-error__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.apps-sidebar-error__text {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  color: color-mix(in srgb, var(--color-status-error) 85%, transparent);
+}
+
+.apps-sidebar-error__hint {
+  color: color-mix(in srgb, var(--color-text-ink) 45%, transparent);
+}
+
+.apps-sidebar-retry {
+  flex: none;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--radius-input);
+  background: transparent;
+  color: color-mix(in srgb, var(--color-text-ink) 65%, transparent);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 17px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.apps-sidebar-retry:hover,
+.apps-sidebar-retry:focus-visible {
+  background: var(--color-canvas-oat);
+  color: var(--color-text-ink);
+}
+
+/* Add-app dialog: click-to-pick dropzone plus the compact file summary row. */
+.app-install-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 116px;
+  padding: 16px;
+  border: 1px dashed color-mix(in srgb, var(--color-border-stone) 70%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-canvas-oat) 35%, transparent);
+  font-family: var(--font-sans);
+  color: var(--color-ink-muted);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.app-install-dropzone:hover,
+.app-install-dropzone:focus-visible,
+.app-install-dropzone.is-dragging {
+  border-color: var(--color-action-sky-hover);
+  background: color-mix(in srgb, var(--color-canvas-oat) 70%, transparent);
+}
+
+.app-install-dropzone-title {
+  font-size: 13px;
+  color: var(--color-ink);
+}
+
+.app-install-dropzone-hint {
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.app-install-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-canvas-oat) 55%, transparent);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--color-ink);
+}
+
+.app-install-file-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-install-file-size {
+  flex: none;
+  color: var(--color-ink-muted);
+}
+
+.app-install-error {
+  margin: 10px 0 0;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--color-status-error);
+  white-space: pre-wrap;
+  word-break: break-word;
+  /* A failed setup hook reports its own stderr tail; keep it scrollable so the
+     dialog's buttons never get pushed off screen. */
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.app-install-hint {
+  margin: 10px 0 0;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--color-ink-muted);
+}
+
 /*
  * Sidebar task-list alignment grid (shared with nav):
  * gutter 16 → Icon/section rail 28 → Title rail 54.

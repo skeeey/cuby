@@ -22,6 +22,7 @@ import { stopOwnedNativeAgent } from "../../../tools/computer-use/native-agent-l
 import { ToolRegistry } from "./registry.js";
 import { storeToolImageArtifact } from "../../../utils/artifacts.js";
 import { readUiResourceUri, type AppViewCapabilities, type AppViewCsp, type AppViewStore } from "../../../apps/view.js";
+import { openAppLog } from "../../../apps/app-logs.js";
 import { isManagedOcuConfig, managedOcuEnvironment, openComputerUseEnvironment, resolveOpenComputerUseCommand } from "../../../tools/computer-use/open-computer-use-binary.js";
 
 import { computerUsePermissionError } from "../../../tools/computer-use/mac-permission-settings.js";
@@ -756,6 +757,41 @@ export type McpServerConnection = {
   close(): Promise<void>;
 };
 
+/**
+ * Mirrors a stdio child's stderr into the app's log file.
+ *
+ * The transport only exposes the stream when `stderr: "pipe"` was requested; a
+ * transport that cannot (or a test double) simply leaves the log empty.
+ */
+async function attachStderrLog(
+  transport: any,
+  file: string,
+  closers: Array<() => Promise<void>>,
+): Promise<void> {
+  const source: any = transport?.stderr ?? null;
+  const sink = await openAppLog(file);
+  if (!sink) {
+    // The pipe has to be drained even when the log cannot be opened: an unread
+    // pipe blocks the child once the buffer fills, which looks like a hang.
+    source?.resume?.();
+    return;
+  }
+  if (!source?.on || typeof source.pause !== "function") {
+    sink.end();
+    return;
+  }
+  // Honor backpressure: a server stuck in a crash loop can outwrite the disk.
+  source.on("data", (chunk: Buffer | string) => {
+    if (!sink.write(chunk)) source.pause();
+  });
+  sink.on("drain", () => source.resume());
+  source.on("end", () => sink.end());
+  source.on("error", () => sink.end());
+  closers.push(async () => {
+    sink.end();
+  });
+}
+
 export async function connectMcpServer(name: string, cfg: any): Promise<McpServerConnection> {
   const runtime = await loadRuntime();
   const closers: Array<() => Promise<void>> = [];
@@ -776,11 +812,15 @@ export async function connectMcpServer(name: string, cfg: any): Promise<McpServe
       );
       const managedConfig = isManagedOcuConfig(name, cfg);
       const env = managedConfig ? managedOcuEnvironment(normalizedCommand, configuredEnv) : configuredEnv;
+      // `appLogFile` is set by the app host: an app server's stderr carries the
+      // real failure reason, and the MCP client only reports "Connection closed".
+      const appLogFile = cfgValue(cfg, "appLogFile");
       const params = new runtime.StdioServerParameters({
         command: normalizedCommand,
         args,
         env,
         cwd: cfgValue(cfg, "cwd") ?? null,
+        ...(appLogFile ? { stderr: "pipe" } : {}),
       });
       if (managedConfig) {
         const desktop = process.env.CUBY_DESKTOP_MANAGED_GATEWAY === '1';
@@ -804,6 +844,7 @@ export async function connectMcpServer(name: string, cfg: any): Promise<McpServe
         closers.push(() => managed!.close());
       } else {
         [read, write] = await enterMaybe(runtime.stdioClient(params), closers);
+        if (appLogFile) await attachStderrLog(read, appLogFile, closers);
       }
     } else if (transport === "sse" || transport === "streamableHttp") {
       if (!url || !(await probeHttpUrl(url))) throw new Error(`MCP server '${name}' is unreachable`);

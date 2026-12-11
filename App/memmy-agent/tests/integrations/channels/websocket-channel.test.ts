@@ -2,6 +2,7 @@ import https from "node:https";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MessageBus, OutboundMessage } from "../../../src/core/runtime-messages/index.js";
 import { AgentLoop } from "../../../src/core/agent-runtime/loop.js";
@@ -3078,6 +3079,123 @@ describe("WebSocketChannel memmy parity cases", () => {
     const channel = webuiChannel(new MessageBus());
     const response = await channel.dispatchHttp({}, { path: "/api/apps", headers: {} });
     expect(response?.status).toBe(401);
+  });
+
+  it("installs a user app package and reloads the app host", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "memmy-app-install-"));
+    roots.push(root);
+    const previous = process.env.CUBY_USER_APPS_DIR;
+    process.env.CUBY_USER_APPS_DIR = path.join(root, "user-apps");
+
+    try {
+      const zip = new JSZip();
+      zip.file("app.json", JSON.stringify({
+        schemaVersion: 1,
+        id: "uploaded",
+        name: "Uploaded",
+        version: "1.0.0",
+        engines: { cuby: ">=0.0.1" },
+        server: { transport: "stdio", command: "node", args: ["server.mjs"] },
+        ui: { resources: [{ uri: "ui://uploaded/home", entry: "ui/index.html" }] },
+        capabilities: { appToolCalls: [], appMessages: "allow" },
+      }));
+      zip.file("server.mjs", "");
+      zip.file("ui/index.html", "<html></html>");
+      const buffer = await zip.generateAsync({ type: "nodebuffer" });
+
+      const bus = new MessageBus();
+      const channel = webuiChannel(bus);
+      channel.apiTokens.set("api-token", Number.POSITIVE_INFINITY);
+
+      const pending = channel.dispatchHttp({}, {
+        path: "/api/apps/install",
+        method: "POST",
+        headers: { authorization: "Bearer api-token", "x-cuby-app-filename": "uploaded.zip" },
+        body: buffer,
+      });
+
+      const reloaded = await bus.nextInbound();
+      expect(reloaded.metadata).toMatchObject({ runtimeControl: "apps", action: "reload" });
+      (reloaded.metadata.ack as any).resolve({ ok: true, result: { apps: [{ id: "uploaded" }] } });
+
+      const response = await pending;
+      expect(response?.status).toBe(200);
+      expect(JSON.parse(String(response?.body))).toEqual({
+        installedId: "uploaded",
+        apps: [{ id: "uploaded" }],
+      });
+      expect(fs.existsSync(path.join(process.env.CUBY_USER_APPS_DIR!, "uploaded", "ui", "index.html"))).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.CUBY_USER_APPS_DIR;
+      else process.env.CUBY_USER_APPS_DIR = previous;
+    }
+  });
+
+  it("rejects a broken app package with a 400 and never reaches the app host", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "memmy-app-install-bad-"));
+    roots.push(root);
+    const previous = process.env.CUBY_USER_APPS_DIR;
+    process.env.CUBY_USER_APPS_DIR = path.join(root, "user-apps");
+
+    try {
+      const bus = new MessageBus();
+      const channel = webuiChannel(bus);
+      channel.apiTokens.set("api-token", Number.POSITIVE_INFINITY);
+
+      const response = await channel.dispatchHttp({}, {
+        path: "/api/apps/install",
+        method: "POST",
+        headers: { authorization: "Bearer api-token", "x-cuby-app-filename": "broken.zip" },
+        body: Buffer.from("definitely not a zip"),
+      });
+
+      expect(response?.status).toBe(400);
+      expect(String(response?.body)).toContain("zip");
+    } finally {
+      if (previous === undefined) delete process.env.CUBY_USER_APPS_DIR;
+      else process.env.CUBY_USER_APPS_DIR = previous;
+    }
+  });
+
+  it("reports install failure when the app host cannot restart the app", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "memmy-app-install-host-"));
+    roots.push(root);
+    const previous = process.env.CUBY_USER_APPS_DIR;
+    process.env.CUBY_USER_APPS_DIR = path.join(root, "user-apps");
+
+    try {
+      const zip = new JSZip();
+      zip.file("app.json", JSON.stringify({
+        schemaVersion: 1,
+        id: "uploaded",
+        name: "Uploaded",
+        version: "1.0.0",
+        engines: { cuby: ">=0.0.1" },
+        server: { transport: "stdio", command: "node" },
+        capabilities: { appToolCalls: [], appMessages: "allow" },
+      }));
+      const buffer = await zip.generateAsync({ type: "nodebuffer" });
+
+      const bus = new MessageBus();
+      const channel = webuiChannel(bus);
+      channel.apiTokens.set("api-token", Number.POSITIVE_INFINITY);
+
+      const pending = channel.dispatchHttp({}, {
+        path: "/api/apps/install",
+        method: "POST",
+        headers: { authorization: "Bearer api-token" },
+        body: buffer,
+      });
+      const reloaded = await bus.nextInbound();
+      (reloaded.metadata.ack as any).resolve({ ok: false, error: "app host is unavailable" });
+
+      const response = await pending;
+      expect(response?.status).toBe(503);
+      expect(String(response?.body)).toContain("app host is unavailable");
+    } finally {
+      if (previous === undefined) delete process.env.CUBY_USER_APPS_DIR;
+      else process.env.CUBY_USER_APPS_DIR = previous;
+    }
   });
 
   it("applies a claimed identity before listing over POST /api/apps", async () => {

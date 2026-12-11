@@ -167,7 +167,8 @@ Cuby 从以下位置发现应用：
 | `capabilities.openLinks` | 否 | 允许 `ui/open-link` |
 | `capabilities.workspace` | 否 | `none` / `read` / `write`；要求 `scope: "session"` |
 | `capabilities.modelConfig` | 否 | 声明模型协议；v1 不注入 |
-| `runtime` | 否 | 运行时类型/版本/平台路径；供未来打包使用 |
+| `runtime` | 否 | 运行时类型/版本/平台路径；`bundled: true` 表示解释器随包分发 |
+| `setup` | 否 | 安装期一次性初始化命令（装依赖、生成缓存）；只在添加/升级时执行，见下文“安装期初始化” |
 | `build` | 否 | `ui.command` / `ui.output` 与 `include` / `exclude` |
 | `licenses` | 否 | 第三方声明；供未来打包使用 |
 | `integrity` | 否 | 哈希算法；构建时写入 `registry.json` 哈希 |
@@ -199,7 +200,32 @@ Cuby 从以下位置发现应用：
 | `${SESSION_WORKSPACE}` | 当前对话工作区（仅 session scope） |
 | `${CUBY_USER_DATA}` | Cuby 用户数据根目录 |
 
+`setup.command` / `args` / `cwd` / `env` 只允许 `${APP_ROOT}` 和 `${CUBY_USER_DATA}` —— 安装发生在登录之前，`${APP_DATA}` / `${SESSION_WORKSPACE}` 还不存在。
+
 未知占位符会被拒绝。`${SESSION_WORKSPACE}` 要求 `server.scope: "session"` 且 `capabilities.workspace != "none"`。`server.env` 中的明文密钥会被拒绝；请在 `credentials` 中声明，由 Cuby 从宿主环境/设置注入值。
+
+### 安装期初始化（`setup`）
+
+解包只能铺文件，装不了依赖。`setup` 在用户添加或升级应用时**执行一次**，不是启动钩子：
+
+```json
+"runtime": { "kind": "python", "version": "3.12", "bundled": true },
+"setup": {
+  "command": "runtime/win32-x64/python.exe",
+  "args": ["-B", "-m", "pip", "install", "-r", "requirements.txt", "--no-index", "--find-links", "wheels"],
+  "cwd": "${APP_ROOT}",
+  "env": { "PIP_CACHE_DIR": "${APP_ROOT}/.pip-cache" },
+  "timeout": 600
+}
+```
+
+- 在应用目录**换入之后**执行，因此 venv / `pip --target` 写下的绝对路径是对的。
+- 失败时：新目录被删除、上一版本被还原、registry 不更新，安装接口返回 400 并附 stderr 尾部；完整输出在 `$CUBY_USER_APPS_DIR/.setup-logs/<id>.log`。
+- 每次安装/升级都重跑，**必须幂等**，不能假设目录是空的。
+- 默认超时 300s，可配，上限 1800s；超时按进程树 kill。
+- 命令解析规则同 `server.command`：含路径分隔符的一律落在 `${APP_ROOT}` 内，裸命令查 `PATH`。
+- 继承 Cuby 进程环境（`pip`/`npm` 需要代理、证书、`HOME`），再用 `setup.env` 覆盖，并额外注入 `APP_ROOT`。
+- 需要凭证的应用不要指望 `setup` 拿得到密钥：安装发生在登录前。
 
 ## Server 契约
 
@@ -434,6 +460,18 @@ npm run apps:list
 - 把 `app.json`、server/UI/assets 以及含版本与 SHA-256 哈希的 `registry.json` 暂存到 `dist/apps/<id>/`；
 - 跳过无法在当前平台运行的应用；设置 `CUBY_APPS_STRICT=1` 则改为失败。
 
+### 上传 zip 包
+
+用户也可以在侧栏「+」里直接安装 zip，不必进 `cuby.apps.json`。完整的打包、裁剪、自检与排错流程见
+[打包与分发](./app-packaging-guide.zh-CN.md)；下面只列安装器接受的边界。打包时注意：
+
+- `app.json` 放在包根目录，或放在唯一的顶层文件夹里（`zip -r app.zip my-app/` 的形状），两者都接受。
+- 上限：zip 256 MB、解压后 1 GB、20000 个文件。带 embeddable Python 加 pandas/scipy 的包通常是 1 万到 1.5 万个文件、600 MB 上下，仍在范围内。
+- Unix 权限位会保留。包内的 `bin/python3` 需要可执行位：先 `chmod +x` 再压，或用 `zip -y` 保留属性；否则 macOS/Linux 上会因 `EACCES` 起不来（Windows 不看权限位，所以本地测不出来）。
+- 允许包内的相对符号链接，例如 `libpython3.12.so.1 -> libpython3.12.so.1.0.0`。解包后逐个解析：绝对路径、`../` 越界、以及 `a -> b -> /etc` 这类链式逃逸一律拒绝。Windows 上目录链接会退化为 junction（不需要开发者模式），文件链接需要开发者模式或管理员权限，创建不了就直接报错，不会悄悄变成目录。
+- `.DS_Store`、`__MACOSX/` 这类垃圾项会被忽略。
+- 声明了 `runtime.version` 时，安装会真的执行一次解释器（`--version`）核对版本：不符或报不出结果直接 400，而不是装完后在侧栏留红点。校对只对 `kind` 为 `python` / `node` 生效；`binary` 视为不透明产物，跳过。
+
 ## 安全规则
 
 - 在 v1 中 app server 是可信的构建时代码。没有 OS 沙箱时不要安装第三方应用包。
@@ -458,8 +496,10 @@ npm run apps:list
 | `ui/open-link` / 下载被拒绝 | 声明 `capabilities.openLinks` / `capabilities.downloads` |
 | 超大结果不可见 | 检查 `${APP_DATA}/views/<viewId>/result.json`；宿主通过 `view/result` 恢复 |
 | 会话状态在多个对话间串了 | 使用 `scope: "session"`；不要在 `global` server 里共享状态 |
+| 应用状态是 `failed`，错误只说「启动后立即退出」 | 看 `<userData>/logs/apps/<id>.log`：应用自己的 stderr 全文在那里，界面里只显示尾部 4 KB |
+| 安装被拒，提示版本不符 | 包内解释器版本与 `runtime.version` 不一致；`python -V` / `node -v` 复核，或修正 manifest |
 
-应用启动失败目前只上报到 agent 日志，没有状态面板；可见的状态界面计划随入口点一起做。
+应用启动失败的完整原因写两处：界面上的应用状态带 stderr 尾部与日志路径，agent 日志里是 `[apps] <id> failed to start`。日志文件在 `<userData>/logs/apps/<id>.log`（默认 `~/.cuby/logs/apps/`），单个应用超过 2 MB 会轮转成 `.log.1`，只保留一代。
 
 ## 版本与兼容性
 
